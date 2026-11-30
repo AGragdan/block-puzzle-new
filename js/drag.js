@@ -1,12 +1,13 @@
 import { Graphics } from '../libs/pixi.min.mjs';
-import { app, queueLayer, drawHighlight, clearHighlight, getShapeColor, getCellColor, drawQueue } from './render.js';
+import { app, queueLayer, drawHighlight, clearHighlight, getShapeColor, getCellColor, drawQueue, flashQueueInvalid, popPlacedShape } from './render.js';
 import { getLayout, pixelToCell, cellToPixel, BOARD_SIZE, QUEUE_SLOTS } from './layout.js';
 import { getAt, removeAt, getQueue, replaceWithHammer } from './pieces.js';
-import { getCell, setCell, findFullLines, clearLines, awardPoints, wouldClearLines, getHasHammer, setHasHammer, isGameStuck, clearArea3x3, getComboLines } from './core.js';
+import { getCell, setCell, findFullLines, clearLines, awardPoints, wouldClearLines, getHasHammer, setHasHammer, isGameStuck, clearArea3x3, getComboLines, isShapeLocked } from './core.js';
 import { blockDie, floatText, addTextToQueue, flashCells, screenShake, screenFlash, burstParticles, shockwave } from './effects.js';
+import { fxRays, fxConfetti, fxVignette } from './fx.js';
 import { getCurrentTheme } from './theme.js';
 import { EFFECTS } from './settings_effects/index.js';
-import { isGameOverVisible, animateHammerToPanel, showNewRecord } from './ui.js';
+import { isGameOverVisible, animateHammerToPanel, showNewRecord, isRecordVisible } from './ui.js';
 import { playPlace, playLine, playCombo, playHammer } from './sound.js';
 
 let ghost = null;
@@ -38,6 +39,11 @@ const DRAG_THRESHOLD = 10; // пикселей
 const LIFT = 60;
 const RETURN_DURATION = 200;
 const RISE_DURATION = 120;
+
+// Еле заметная медленная пульсация фигуры, которую держат над полем
+const PULSE_AMPLITUDE = 0.015;   // ±1.5% размера
+const PULSE_PERIOD = 1200;       // мс на полный цикл
+let pulseStart = 0;              // 0 — пульсация ещё не начата
 
 function canPlace(shape, col, row) {
     if (shape.isHammer) return true;
@@ -193,7 +199,8 @@ function animateReturn(onDone) {
     const l = getLayout();
     const startX = ghost.x;
     const startY = ghost.y;
-    const startScale = ghostScale;
+    // Стартуем с текущего видимого масштаба (он может быть «пульсирующим»)
+    const startScale = ghost.scale.x || ghostScale;
     const target = getQueueSlotTransform(dragIndex, dragShape);
     const startTime = performance.now();
     const { w, h } = getShapePixelSize(dragShape, l.cellSize);
@@ -241,16 +248,26 @@ function animateRise() {
     ghost.scale.y = s;
     if (t >= 1) {
         rising = false;
+        pulseStart = performance.now();   // выезд закончен — включаем пульсацию
         updateHighlight();
     }
 }
 
 function animateGhost() {
     if (!ghost) return;
+    if (returning) return;            // возврат в лоток анимируется отдельно
     if (rising) { animateRise(); return; }
     ghostScale += (ghostTargetScale - ghostScale) * 0.25;
-    ghost.scale.x = ghostScale;
-    ghost.scale.y = ghostScale;
+
+    // Медленное «дыхание»: стартуем с фазы 0, поэтому рост идёт плавно от 1.0
+    let pulse = 1;
+    if (pulseStart) {
+        const phase = ((performance.now() - pulseStart) / PULSE_PERIOD) * Math.PI * 2;
+        pulse = 1 + PULSE_AMPLITUDE * Math.sin(phase);
+    }
+
+    ghost.scale.x = ghostScale * pulse;
+    ghost.scale.y = ghostScale * pulse;
 }
 
 export function initDrag(onPlaced) {
@@ -259,7 +276,7 @@ export function initDrag(onPlaced) {
     app.ticker.add(animateGhost);
 
     app.stage.on('pointerdown', (e) => {
-        if (isGameOverVisible()) return;
+        if (isGameOverVisible() || isRecordVisible()) return;
         if (dragging || returning) return;
 
         const queue = getQueue();
@@ -273,6 +290,13 @@ export function initDrag(onPlaced) {
         const shape = getAt(index);
         if (!shape) return;
 
+        // Фигура, которой некуда встать: не даём начать перетаскивание,
+        // вместо этого обводим её красным контуром.
+        if (isShapeLocked(shape)) {
+            flashQueueInvalid(index);
+            return;
+        }
+
         dragging = true;
         dragIndex = index;
         dragShape = shape;
@@ -282,6 +306,7 @@ export function initDrag(onPlaced) {
         downX = e.global.x;
         downY = e.global.y;
         moved = false;
+        pulseStart = 0;   // пульсация включится после выезда
 
         const l = getLayout();
         const color = shape.isHammer ? 0xffaa00 : getShapeColor(shape);
@@ -367,7 +392,8 @@ export function initDrag(onPlaced) {
             burstParticles(l.boardX + l.boardPixelSize / 2, l.boardY + l.boardPixelSize / 2, 0xffaa00, 40, 20);
 
             setHasHammer(false);
-            removeAt(dragIndex);
+            // Молоток освободил область — возвращаемся к обычной выдаче
+            removeAt(dragIndex, true);
 
             queueLayer.removeChild(ghost);
             ghost.destroy();
@@ -429,7 +455,13 @@ export function initDrag(onPlaced) {
                 removedCount = removed.length;
             }
 
-            const result = awardPoints(placedCells, lineCount, removedCount);
+            // Микроанимация установки: блоки слегка вспухают и возвращаются
+            popPlacedShape(dragShape, col, row);
+
+            // Ценник фигуры: множитель обычных (не комбо) очков за установку
+            const tagMultiplier = dragShape.priceTag || 1;
+
+            const result = awardPoints(placedCells, lineCount, removedCount, tagMultiplier);
 
             if (lineCount > 0) {
                 playLine();
@@ -456,13 +488,19 @@ export function initDrag(onPlaced) {
             const floatX = l.boardX + ((minC + maxC + 1) / 2) * l.cellSize;
             const floatY = l.boardY + minR * l.cellSize - l.cellSize * 0.4;
 
+            // Значок «палец вверх» — только для ценника от 10 и выше.
+            // Цвет значка (заливка + контур) зависит от тира ценника.
+            const tagIcon = result.tagMultiplier >= 10
+                ? { char: '👍', tag: result.tagMultiplier }
+                : null;
+
             for (const cell of result.scoredCells) {
                 const { x, y } = cellToPixel(cell.col, cell.row);
                 const cx = x + l.cellSize / 2;
                 const cy = y + l.cellSize / 2;
                 const delay = Math.random() * 250;
                 setTimeout(() => {
-                    floatText(cx, cy, '+1', 0xffffff, 0.4, 0.2);
+                    floatText(cx, cy, `+${result.tagMultiplier}`, 0xffffff, 0.4, 0.2, tagIcon);
                 }, delay);
             }
 
@@ -528,18 +566,28 @@ export function initDrag(onPlaced) {
             if (result.specialActive) {
                 const fx = EFFECTS[result.specialText];
                 if (fx) {
+                    const cx = l.boardX + l.boardPixelSize / 2;
+                    const cy = l.boardY + l.boardPixelSize / 2;
+
                     if (fx.flash) screenFlash(fx.flash.color, fx.flash.alpha, fx.flash.duration);
                     if (fx.shake) screenShake(fx.shake.intensity, fx.shake.duration);
-                    if (fx.particles) {
-                        const cx = l.boardX + l.boardPixelSize / 2;
-                        const cy = l.boardY + l.boardPixelSize / 2;
-                        burstParticles(cx, cy, fx.particles.color, fx.particles.count, fx.particles.speed);
-                    }
+
+                    // Порядок важен для восприятия: лучи → кольца → искры → конфетти → виньетка
+                    if (fx.rays) fxRays(cx, cy, fx.rays);
                     if (fx.shockwave) {
-                        const cx = l.boardX + l.boardPixelSize / 2;
-                        const cy = l.boardY + l.boardPixelSize / 2;
-                        shockwave(cx, cy, 0xffffff);
+                        shockwave(cx, cy, fx.shockwave.color || 0xffffff, fx.shockwave.rings || 3);
                     }
+                    if (fx.particles) {
+                        burstParticles(
+                            cx, cy,
+                            fx.particles.color,
+                            fx.particles.count,
+                            fx.particles.speed,
+                            fx.particles.colors
+                        );
+                    }
+                    if (fx.confetti) fxConfetti(cx, cy, fx.confetti);
+                    if (fx.vignette) fxVignette(fx.vignette);
                     if (fx.extra) fx.extra();
                 }
             }
@@ -549,7 +597,8 @@ export function initDrag(onPlaced) {
                 showNewRecord();
             }
 
-            removeAt(dragIndex);
+            // Передаём, убрали ли линии: от этого зависит режим выдачи
+            removeAt(dragIndex, lineCount > 0);
 
             queueLayer.removeChild(ghost);
             ghost.destroy();

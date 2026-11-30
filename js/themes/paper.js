@@ -1,9 +1,10 @@
 export const paperTheme = {
     id: 'paper',
-    name: 'Бумага',
-    background: 0xf4e8d0, // Оставляем твой спокойный фон
-    boardBg: 0xe8dcc0,
-    gridColor: 0xc0b090,
+    name: 'Небо',
+    background: 0xE9F4FD,                                   // светло-голубой фон
+    backgroundGradient: { top: 0xF4FBFF, bottom: 0xCEE6F7 }, // мягкий градиент по фону
+    boardBg: 0xC9E2F3,                                     // поле — тот же голубой, чуть глубже
+    gridColor: 0xA9CCDF,
 
     // Чистые цвета, как тайлы Gardenscapes
     palette: [
@@ -32,6 +33,26 @@ export const paperTheme = {
         valid:   { color: 0x4da0c7, alpha: 0.4 },
         invalid: { color: 0xe07a5f, alpha: 0.4 },
         line:    { color: 0xffffff, alpha: 0.45, blockColor: 0xffe066, blockAlpha: 0.6 },
+    },
+
+    // Панель HUD — тот же цвет, что игровое поле; рамка синяя
+    ui: {
+        panelTop: 0xC9E2F3,
+        panelBottom: 0xC9E2F3,
+        rim: 0x5C97BE,
+        inner: 0xEAF6FE,
+        gold: 0xE0A21A,
+        text: 0xFFFFFF,
+        glow: 0xEAF7FF,
+        shadow: 0x1B3A50,
+        shadowAlpha: 0.6,
+    },
+
+    priceTag: {
+        fill: 0xFFF6E5,                      // тёплый крем под бумажный фон
+        text: 0x6B4F2A,
+        ring: { color: 0xFFFFFF, width: 1.5, alpha: 0.95 },
+        shadow: { color: 0x000000, alpha: 0.25 },
     },
 
     floatColor: 0xFFD54F, // Яркий золотисто-жёлтый (как груша)

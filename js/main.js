@@ -42,14 +42,25 @@ window.addEventListener('resize', checkOrientation);
 window.addEventListener('orientationchange', checkOrientation);
 
 async function loadFont() {
-    const font = new FontFace('Pacifico', 'url(fonts/russo_one.ttf)');
-    document.fonts.add(font);
-    try {
-        await font.load();
-        console.log('Шрифт Pacifico загружен');
-    } catch (e) {
-        console.error('Ошибка загрузки шрифта:', e);
-    }
+    const FONTS = [
+        { family: 'Pacifico', url: 'url(fonts/russo_one.ttf)' },
+        // Noto Emoji — монохромные эмодзи (значок «палец вверх» и т.п.)
+        { family: 'NotoEmoji', url: 'url(fonts/NotoEmoji.ttf)' },
+    ];
+
+    await Promise.all(FONTS.map(async ({ family, url }) => {
+        const font = new FontFace(family, url);
+        document.fonts.add(font);
+        try {
+            await font.load();
+            console.log(`Шрифт ${family} загружен`);
+        } catch (e) {
+            console.error(`Ошибка загрузки шрифта ${family}:`, e);
+        }
+    }));
+
+    // Самопроверка: доступен ли значок для всплывающих чисел
+    console.log('NotoEmoji, 👍 доступен:', document.fonts.check('24px NotoEmoji', '👍'));
 }
 
 async function start() {

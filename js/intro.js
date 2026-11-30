@@ -26,6 +26,10 @@ const INTRO_QUEUE = [
 
 const INTRO_KEY = 'blockPuzzleIntroDone';
 
+// Интро сейчас отключено: игра стартует сразу с обычной сцены.
+// Код стартовой сцены сохранён — чтобы вернуть, поставь true.
+const INTRO_ENABLED = false;
+
 let introActive = false;
 
 function isIntroDone() {
@@ -37,7 +41,7 @@ function markIntroDone() {
 }
 
 export function initScene() {
-    if (isIntroDone()) {
+    if (!INTRO_ENABLED || isIntroDone()) {
         initBoard();
         initQueue();
         introActive = false;

@@ -155,6 +155,14 @@ export function canPlaceAnywhere(shape) {
     return false;
 }
 
+// Фигура заблокирована: на текущем поле ей некуда встать.
+// Молоток не блокируется никогда. Единая точка истины для «серой» фигуры
+// в ленте (render.js) и для запрета перетаскивания (drag.js).
+export function isShapeLocked(shape) {
+    if (!shape) return true;
+    return !shape.isHammer && !canPlaceAnywhere(shape);
+}
+
 // ---------------- СЧЁТ ----------------
 
 let totalScore = 0;
@@ -193,9 +201,10 @@ export const SPECIAL_REWARDS = [
     { name: 'ТОП',      points: 50000 },
 ];
 
-export function awardPoints(cellsToPlace, linesCleared, removedCount) {
+export function awardPoints(cellsToPlace, linesCleared, removedCount, tagMultiplier = 1) {
     const placement = calcPlacementScore(cellsToPlace);
-    const base = placement.score + removedCount;
+    // Ценник фигуры умножает только обычные (не комбо) очки за установку
+    const base = (placement.score + removedCount) * tagMultiplier;
     const scoredCells = placement.cells;
 
     let multiplier = 1;
@@ -243,6 +252,7 @@ export function awardPoints(cellsToPlace, linesCleared, removedCount) {
         base,
         multiplier,
         gained,
+        tagMultiplier,
         bonusPoints,
         specialActive,
         specialText,

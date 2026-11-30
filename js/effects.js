@@ -1,14 +1,13 @@
-import { Graphics, Text } from '../libs/pixi.min.mjs';
+import { Graphics, Text, Container, Sprite, Texture, CanvasSource } from '../libs/pixi.min.mjs';
 import { app, effectsLayer, floatLayer, boardLayer } from './render.js';
 import { getLayout, cellToPixel } from './layout.js';
 import { getCurrentTheme } from './theme.js';
+import { fxBloom, fxRings, fxSparkles, updateFx } from './fx.js';
 
 const dying = [];
 const floaters = []; // для +X (летят вверх)
 const textQueue = []; // очередь для новых надписей
-const particles = [];
 const flashes = [];
-const shockwaves = [];
 
 // ---- ТРЯСКА СЦЕНЫ ----
 let shakeTime = 0;
@@ -28,9 +27,12 @@ export function screenShake(intensity, duration) {
 
 // ---- ВСПЫШКА ЭКРАНА ----
 export function screenFlash(color, alpha, duration) {
+    const l = getLayout();
+
+    // Мягкая заливка (меньше половины прежней силы) + радиальное свечение от центра поля
     const g = new Graphics();
     g.rect(0, 0, app.screen.width, app.screen.height);
-    g.fill({ color, alpha });
+    g.fill({ color, alpha: alpha * 0.45 });
     effectsLayer.addChild(g);
 
     flashes.push({
@@ -38,49 +40,30 @@ export function screenFlash(color, alpha, duration) {
         startTime: performance.now(),
         life: duration,
     });
-}
 
-// ---- ЧАСТИЦЫ (взрыв) ----
-export function burstParticles(x, y, color, count = 20, speed = 10) {
-    for (let i = 0; i < count; i++) {
-        const angle = Math.random() * Math.PI * 2;
-        const v = speed * (0.5 + Math.random() * 1.5);
-        const p = new Graphics();
-        const size = 4 + Math.random() * 6;
-        p.rect(-size/2, -size/2, size, size);
-        p.fill(color);
-        p.x = x;
-        p.y = y;
-        
-        effectsLayer.addChild(p);
-
-        particles.push({
-            gfx: p,
-            startTime: performance.now(),
-            life: 600 + Math.random() * 400,
-            vx: Math.cos(angle) * v,
-            vy: Math.sin(angle) * v,
-            rotation: (Math.random() - 0.5) * 0.3,
-        });
-    }
-}
-
-// ---- УДАРНАЯ ВОЛНА ----
-export function shockwave(x, y, color) {
-    const g = new Graphics();
-    g.circle(0, 0, 10);
-    g.stroke({ color, width: 4, alpha: 0.8 });
-    g.x = x;
-    g.y = y;
-    
-    effectsLayer.addChild(g);
-
-    shockwaves.push({
-        gfx: g,
-        startTime: performance.now(),
-        life: 500,
-        maxRadius: 300,
+    fxBloom(l.boardX + l.boardPixelSize / 2, l.boardY + l.boardPixelSize / 2, {
+        color,
+        radius: l.boardPixelSize * 0.8,
+        duration: duration * 1.15,
+        alpha: Math.min(0.1, 0.03 + alpha * 0.12),
+        steps: 12,
     });
+}
+
+// ---- ЧАСТИЦЫ (взрыв): искры-звёздочки вместо квадратиков ----
+export function burstParticles(x, y, color, count = 20, speed = 10, colors = null) {
+    fxSparkles(x, y, {
+        colors: colors || [color, 0xffffff, color],
+        count: Math.max(8, Math.round(count * 0.85)),
+        speed: speed * 22,
+        life: 900,
+        size: 11,
+    });
+}
+
+// ---- УДАРНАЯ ВОЛНА: несколько колец с разбегом ----
+export function shockwave(x, y, color, rings = 3) {
+    fxRings(x, y, { color, rings, maxRadius: 300, duration: 560, width: 6 });
 }
 
 // ---- МЕРЦАНИЕ БЛОКОВ ----
@@ -264,15 +247,163 @@ export function flashCells(cells, color = 0xffffff) {
 
 // ---------- НОВАЯ СИСТЕМА НАДПИСЕЙ ----------
 
-// +X (летит вверх от фигуры) — без изменений
-// +X (летит вверх от фигуры) — без изменений
-export function floatText(x, y, text, color = 0xffffff, sizeScale = 0.85, riseScale = 1) {
+// ---------- ЦВЕТА ЗНАЧКА ПО ЦЕННИКУ ----------
+// до 10 включительно — белый, до 20 — голубой, до 30 — фиолетовый,
+// до 40 — красный, от 50 — золотой. У каждого тира свой цвет заливки и контура.
+const TAG_ICON_TIERS = [
+    { max: 10, fill: 0xFFFFFF, rim: 0x8A96A3 },   // белый + серый контур
+    { max: 20, fill: 0x53C8F0, rim: 0x1E88C7 },   // голубой + тёмно-голубой
+    { max: 30, fill: 0xB36BE8, rim: 0x7B3FBF },   // фиолетовый + тёмно-фиолетовый
+    { max: 40, fill: 0xFF4D4D, rim: 0x9E1B1B },   // красный + тёмно-красный
+    { max: Infinity, fill: 0xFFC93C, rim: 0xB37A00 }, // золотой + тёмно-золотой
+];
+
+export function getTagIconTier(tag) {
+    const value = tag || 1;
+    for (const tier of TAG_ICON_TIERS) {
+        if (value <= tier.max) return tier;
+    }
+    return TAG_ICON_TIERS[TAG_ICON_TIERS.length - 1];
+}
+
+// ---------- СПЛОШНОЙ ЗНАЧОК ИЗ ШРИФТА (эмодзи) ----------
+// Глифы эмодзи в моно-шрифте нарисованы контуром с внутренними пустотами.
+// Чтобы получить сплошную фигуру, растеризуем глиф в offscreen-canvas и
+// заливаем всё, что недостижимо от краёв (то есть замкнутые пустоты внутри).
+// Толщина линий при этом не меняется. Результат кешируется по (символ, размер, цвет).
+const solidIconCache = new Map();
+
+function getSolidIcon(char, size, color) {
+    const res = Math.min(2, window.devicePixelRatio || 1);
+    // Рисуем глиф крупнее запрошенного размера: у этого значка линии пальцев
+    // (~4% высоты) на мелком растре тоньше пикселя и «просвечивают», из-за чего
+    // пустоты не замыкаются. Крупный растр + масштабирование спрайта решают это.
+    const raster = Math.max(size, 64);
+    const key = `${char}|${Math.round(size)}|${color}|${res}`;
+
+    const cached = solidIconCache.get(key);
+    if (cached) return cached;
+
+    const probe = document.createElement('canvas').getContext('2d');
+    probe.font = `${raster}px NotoEmoji`;
+    const m = probe.measureText(char);
+    const left = m.actualBoundingBoxLeft || 0;
+    const gw = (left + (m.actualBoundingBoxRight || 0)) || raster;
+    const gh = ((m.actualBoundingBoxAscent || 0) + (m.actualBoundingBoxDescent || 0)) || raster;
+    const ascent = m.actualBoundingBoxAscent || raster * 0.85;
+
+    const w = Math.max(1, Math.ceil(gw * res));
+    const h = Math.max(1, Math.ceil(gh * res));
+
+    const canvas = document.createElement('canvas');
+    canvas.width = w;
+    canvas.height = h;
+
+    const ctx = canvas.getContext('2d');
+    ctx.scale(res, res);
+    ctx.font = `${raster}px NotoEmoji`;
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'alphabetic';
+    ctx.fillStyle = '#ffffff';
+    ctx.fillText(char, left, ascent);
+
+    const img = ctx.getImageData(0, 0, w, h);
+    const data = img.data;
+    const total = w * h;
+
+    // 1. Что вообще нарисовано
+    const painted = new Uint8Array(total);
+    for (let i = 0; i < total; i++) painted[i] = data[i * 4 + 3] > 16 ? 1 : 0;
+
+    // 2. Заливка «снаружи» по прозрачным пикселям, начиная с рамки холста
+    const outside = new Uint8Array(total);
+    const stack = [];
+    const push = (idx) => {
+        if (!painted[idx] && !outside[idx]) { outside[idx] = 1; stack.push(idx); }
+    };
+    for (let x = 0; x < w; x++) { push(x); push((h - 1) * w + x); }
+    for (let y = 0; y < h; y++) { push(y * w); push(y * w + w - 1); }
+
+    while (stack.length) {
+        const idx = stack.pop();
+        const x = idx % w;
+        const y = (idx - x) / w;
+        if (x > 0) push(idx - 1);
+        if (x < w - 1) push(idx + 1);
+        if (y > 0) push(idx - w);
+        if (y < h - 1) push(idx + w);
+    }
+
+    // 3. Красим: линии — в нужный цвет (альфа сохраняется для сглаживания),
+    //    внутренние пустоты — тем же цветом, полностью непрозрачно
+    const r = (color >> 16) & 0xff;
+    const g = (color >> 8) & 0xff;
+    const b = color & 0xff;
+
+    for (let i = 0; i < total; i++) {
+        const p = i * 4;
+        if (painted[i]) {
+            data[p] = r;
+            data[p + 1] = g;
+            data[p + 2] = b;
+        } else if (!outside[i]) {
+            data[p] = r;
+            data[p + 1] = g;
+            data[p + 2] = b;
+            data[p + 3] = 255;
+        } else {
+            data[p + 3] = 0;
+        }
+    }
+    ctx.putImageData(img, 0, 0);
+
+    const item = {
+        // В Pixi v8 Texture.from(canvas) уходит в Assets, поэтому строим явно
+        texture: new Texture({ source: new CanvasSource({ resource: canvas }) }),
+        // размер холста в пикселях устройства → приводим к запрошенному размеру
+        scale: size / gw / res,
+    };
+
+    solidIconCache.set(key, item);
+    return item;
+}
+
+// Спрайт сплошного значка, отзеркаленный по горизонтали
+// (пальцы смотрят на число, большой палец остаётся вверх)
+function makeIconSprite(char, size, color) {
+    const item = getSolidIcon(char, size, color);
+    const sprite = new Sprite(item.texture);
+    sprite.anchor.set(0.5);
+    sprite.scale.set(-item.scale, item.scale);
+    sprite.__solidIcon = true;   // текстура в кеше — при удалении спрайта её не трогаем
+    return sprite;
+}
+
+// Освобождение надписи: у контейнера уничтожаем детей, но не общие текстуры значков
+function disposeFloater(node) {
+    if (!node.children) {
+        node.destroy({ texture: true });
+        return;
+    }
+    const kids = node.removeChildren();
+    for (const child of kids) {
+        if (child.__solidIcon) child.destroy();
+        else child.destroy({ texture: true });
+    }
+    node.destroy();
+}
+
+// +X (летит вверх от фигуры)
+// icon — необязательный значок справа от числа (например '👍'), обычной ориентацией
+export function floatText(x, y, text, color = 0xffffff, sizeScale = 0.85, riseScale = 1, icon = null) {
     const l = getLayout();
+    const fontSize = l.cellSize * sizeScale;
+
     const t = new Text({
         text,
         style: {
             fontFamily: 'Pacifico',
-            fontSize: l.cellSize * sizeScale,
+            fontSize,
             fill: color,
             dropShadow: {
                 color: 0x000000,
@@ -284,11 +415,50 @@ export function floatText(x, y, text, color = 0xffffff, sizeScale = 0.85, riseSc
         },
     });
     t.anchor.set(0.5);
-    t.x = x;
-    t.y = y;
-    t.alpha = 1;
-    t.scale.set(0.6);
-    floatLayer.addChild(t);
+
+    let node = t;
+
+    if (icon) {
+        const char = icon.char || icon;
+        const tier = getTagIconTier(icon.tag);
+
+        const iconSize = fontSize * 0.9;
+        const gap = fontSize * 0.14;
+        const totalWidth = t.width + gap + iconSize;
+
+        // Центрируем всю группу «число + значок» на точке (x, y)
+        t.x = -totalWidth / 2 + t.width / 2;
+
+        const iconX = totalWidth / 2 - iconSize / 2;
+
+        // Мягкая тень под значком (как dropShadow у числа)
+        const iconShadow = makeIconSprite(char, iconSize, 0x000000);
+        iconShadow.x = iconX + iconSize * 0.08;
+        iconShadow.y = iconSize * 0.1;
+        iconShadow.alpha = 0.35;
+
+        // Контур: тот же сплошной силуэт, чуть крупнее и в тёмном оттенке тира
+        const iconRim = makeIconSprite(char, iconSize, tier.rim);
+        iconRim.x = iconX;
+        iconRim.scale.x *= 1.18;
+        iconRim.scale.y *= 1.18;
+
+        // Заливка цветом тира
+        const iconFill = makeIconSprite(char, iconSize, tier.fill);
+        iconFill.x = iconX;
+
+        node = new Container();
+        node.addChild(t);
+        node.addChild(iconShadow);
+        node.addChild(iconRim);
+        node.addChild(iconFill);
+    }
+
+    node.x = x;
+    node.y = y;
+    node.alpha = 1;
+    node.scale.set(0.6);
+    floatLayer.addChild(node);
 
     const startTime = performance.now();
     const life = 1000;
@@ -298,7 +468,7 @@ export function floatText(x, y, text, color = 0xffffff, sizeScale = 0.85, riseSc
     const riseDist = Math.min(l.cellSize * 2.2, maxRise) * riseScale;   // <-- умножаем
 
     floaters.push({
-        gfx: t,
+        gfx: node,
         startTime,
         life,
         startY: y,
@@ -382,36 +552,64 @@ function updateTextQueue() {
         
         if (!item.gfx) {
             const l = getLayout();
-            
-            // Разный размер для разных типов надписей
-            let fontSize = l.cellSize * 1.0;
-            if (item.type === 'special') {
-                fontSize = l.cellSize * 1.6; // Спецпризы крупнее
+            const isSpecial = item.type === 'special';
+            const fontSize = l.cellSize * (isSpecial ? 1.3 : 1.0);
+
+            const style = {
+                fontFamily: 'Pacifico',
+                fontSize,
+                fill: isSpecial ? 0xffffff : item.color,
+                align: 'center',
+                dropShadow: {
+                    color: 0x000000,
+                    alpha: 0.55,
+                    blur: 6,
+                    distance: 2,
+                    angle: Math.PI / 2,
+                },
+            };
+            // У спецприза — белые буквы с цветной обводкой
+            if (isSpecial) {
+                style.stroke = { color: item.color, width: Math.max(2, fontSize * 0.07), join: 'round' };
             }
 
-            const t = new Text({
-                text: item.text,
-                style: {
-                    fontFamily: 'Pacifico',
-                    fontSize: fontSize,
-                    fill: item.color,
-                    align: 'center',
-                    dropShadow: {
-                        color: 0x000000,
-                        alpha: 0.6,
-                        blur: 4,
-                        distance: 2,
-                        angle: Math.PI / 4,
-                    },
-                },
-            });
+            const t = new Text({ text: item.text, style });
             t.anchor.set(0.5);
-            t.x = item.x;
-            t.y = item.y;
-            t.alpha = 0;
-            t.scale.set(0.8);
-            floatLayer.addChild(t);
-            item.gfx = t;
+
+            if (isSpecial) {
+                // Лента-подложка с золотой окантовкой и блик — «дорогая» плашка
+                const padX = fontSize * 0.62;
+                const padY = fontSize * 0.36;
+                const w = t.width + padX * 2;
+                const h = t.height + padY * 2;
+
+                const ribbon = new Graphics();
+                ribbon.roundRect(-w / 2, -h / 2, w, h, h * 0.45);
+                ribbon.fill({ color: 0x1B2438, alpha: 0.72 });
+                ribbon.stroke({ color: 0xFFD54F, width: Math.max(1.5, fontSize * 0.05), alpha: 0.9 });
+
+                const sheen = new Graphics();
+                sheen.roundRect(-w / 2 + 3, -h / 2 + 3, w - 6, h * 0.42, h * 0.3);
+                sheen.fill({ color: 0xffffff, alpha: 0.09 });
+
+                const wrap = new Container();
+                wrap.addChild(ribbon);
+                wrap.addChild(sheen);
+                wrap.addChild(t);
+                wrap.x = item.x;
+                wrap.y = item.y;
+                wrap.alpha = 0;
+                wrap.scale.set(0.8);
+                floatLayer.addChild(wrap);
+                item.gfx = wrap;
+            } else {
+                t.x = item.x;
+                t.y = item.y;
+                t.alpha = 0;
+                t.scale.set(0.8);
+                floatLayer.addChild(t);
+                item.gfx = t;
+            }
         }
         
         const elapsed = now - item.startTime;
@@ -419,7 +617,7 @@ function updateTextQueue() {
         
         if (t >= 1) {
             floatLayer.removeChild(item.gfx);
-            item.gfx.destroy();
+            item.gfx.destroy({ children: true });
             textQueue.splice(i, 1);
             continue;
         }
@@ -481,7 +679,7 @@ function updateFloaters() {
         const t = (now - f.startTime) / f.life;
         if (t >= 1) {
             floatLayer.removeChild(f.gfx);
-            f.gfx.destroy();
+            disposeFloater(f.gfx);
             floaters.splice(i, 1);
             continue;
         }
@@ -497,26 +695,6 @@ function updateFloaters() {
 
         if (t < 0.55) f.gfx.alpha = 1;
         else f.gfx.alpha = 1 - (t - 0.55) / 0.45;
-    }
-}
-
-function updateParticles() {
-    const now = performance.now();
-    for (let i = particles.length - 1; i >= 0; i--) {
-        const p = particles[i];
-        const t = (now - p.startTime) / p.life;
-        if (t >= 1) {
-            effectsLayer.removeChild(p.gfx);
-            p.gfx.destroy();
-            particles.splice(i, 1);
-            continue;
-        }
-        p.gfx.x += p.vx;
-        p.gfx.y += p.vy;
-        p.vx *= 0.95;
-        p.vy *= 0.95;
-        p.gfx.rotation += p.rotation;
-        p.gfx.alpha = 1 - t;
     }
 }
 
@@ -550,31 +728,12 @@ function updateFlashes() {
     }
 }
 
-function updateShockwaves() {
-    const now = performance.now();
-    for (let i = shockwaves.length - 1; i >= 0; i--) {
-        const s = shockwaves[i];
-        const t = (now - s.startTime) / s.life;
-        if (t >= 1) {
-            effectsLayer.removeChild(s.gfx);
-            s.gfx.destroy();
-            shockwaves.splice(i, 1);
-            continue;
-        }
-        const radius = 10 + s.maxRadius * t;
-        s.gfx.clear();
-        s.gfx.circle(0, 0, radius);
-        s.gfx.stroke({ color: 0xffffff, width: 6 * (1 - t), alpha: 1 - t });
-    }
-}
-
 export function initEffects() {
     app.ticker.add(updateDying);
     app.ticker.add(updateFloaters);
-    app.ticker.add(updateTextQueue); // <-- новая функция
-    app.ticker.add(updateParticles);
+    app.ticker.add(updateTextQueue);
     app.ticker.add(updateShake);
     app.ticker.add(updateFlashes);
-    app.ticker.add(updateShockwaves);
     app.ticker.add(updateExtras);
+    app.ticker.add(updateFx);     // лучи, свечение, кольца, искры, конфетти, виньетка
 }

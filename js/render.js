@@ -1,7 +1,7 @@
-import { Application, Graphics, Container, FillGradient } from '../libs/pixi.min.mjs';
+import { Application, Graphics, Container, Text, FillGradient } from '../libs/pixi.min.mjs';
 import { BOARD_SIZE, QUEUE_SLOTS, getLayout, cellToPixel } from './layout.js';
-import { getGrid, getHasHammer, canPlaceAnywhere } from './core.js';
-import { getQueue } from './pieces.js';
+import { getGrid, getHasHammer, isShapeLocked } from './core.js';
+import { getQueue, PRICE_TAG_MAX } from './pieces.js';
 import { getCurrentTheme } from './theme.js';
 import { blockFlickerActive, bgOverrideColor, bgOverrideAlpha, getGrayFactor } from './effects.js';
 
@@ -32,6 +32,7 @@ export async function initRender() {
     app.stage.addChild(floatLayer);
     app.stage.addChild(queueLayer);
     app.ticker.add(animateQueue);
+    app.ticker.add(animatePops);
 }
 
 export function onResize(callback) {
@@ -178,6 +179,15 @@ function animateQueue() {
         c.y += (c._targetY - c.y) * speed;
         c.scale.x += (c._targetScale - c.scale.x) * speed;
         c.scale.y = c.scale.x;
+
+        // Красный контур заблокированной фигуры едет вместе с ней
+        const outline = c._invalidOutline;
+        if (outline) {
+            outline.x = c.x;
+            outline.y = c.y;
+            outline.scale.x = c.scale.x;
+            outline.scale.y = c.scale.y;
+        }
     }
 }
 
@@ -215,6 +225,173 @@ function renderShapeInContainer(container, shape, cellSize, color, alpha) {
         g.alpha = alpha;
         container.addChild(g);
     }
+
+    // «Ценник»: кружок с множителем очков справа от фигуры.
+    // Высота у всех ценников одна — уровень верхней кромки самого высокого
+    // габарита (4 клетки), чтобы в ленте они стояли в линию.
+    const tag = Math.min(PRICE_TAG_MAX, shape.priceTag || 1);
+    if (tag >= 2) {
+        const tagTop = -cellSize * 2;
+        container.addChild(
+            buildPriceTag(tag, cellSize, offsetX + (maxC + 1) * cellSize, tagTop)
+        );
+    }
+}
+
+// ---------------- ЦЕННИК ФИГУРЫ ----------------
+// Цвета берём из темы (theme.priceTag), чтобы кружок гармонировал с фоном.
+const DEFAULT_PRICE_TAG = {
+    fill: 0xFFF6E5,
+    text: 0x6B4F2A,
+    ring: { color: 0xFFFFFF, width: 1.5, alpha: 0.95 },
+    shadow: { color: 0x000000, alpha: 0.25 },
+};
+
+// right — правая кромка габарита фигуры, topLine — общая для всех ценников
+// горизонталь (локальные координаты контейнера)
+function buildPriceTag(value, cellSize, right, topLine) {
+    const cfg = getCurrentTheme().priceTag || DEFAULT_PRICE_TAG;
+
+    const radius = Math.max(8, cellSize * 0.42);
+    const cx = right + radius * 0.2;      // чуть выступает за правую кромку фигуры
+    const cy = topLine - radius * 0.3;    // один уровень по высоте у всех фигур
+
+    const layer = new Container();
+
+    const shadow = new Graphics();
+    shadow.circle(cx, cy + radius * 0.14, radius);
+    shadow.fill({ color: cfg.shadow.color, alpha: cfg.shadow.alpha });
+    layer.addChild(shadow);
+
+    const badge = new Graphics();
+    badge.circle(cx, cy, radius);
+    badge.fill(cfg.fill);
+    if (cfg.ring) {
+        badge.stroke({ color: cfg.ring.color, width: cfg.ring.width, alpha: cfg.ring.alpha });
+    }
+    layer.addChild(badge);
+
+    const label = new Text({
+        text: String(value),
+        style: {
+            fontFamily: 'Pacifico',
+            fontSize: radius * 1.05,
+            fill: cfg.text,
+            align: 'center',
+        },
+    });
+    label.anchor.set(0.5);
+    label.x = cx;
+    label.y = cy;
+    layer.addChild(label);
+
+    return layer;
+}
+
+// ---------------- ЗАБЛОКИРОВАННАЯ ФИГУРА: КРАСНЫЙ КОНТУР ----------------
+const INVALID_OUTLINE_COLOR = 0xFF3B30;
+const OUTLINE_HOLD_MS = 400;   // сколько контур держится
+const OUTLINE_FADE_MS = 200;   // сколько гаснет
+
+// Рисует внешний силуэт фигуры в локальных (центрированных) координатах контейнера:
+// только те стороны клеток, у которых нет соседа внутри самой фигуры.
+function traceSilhouette(gfx, shape, cellSize) {
+    let maxC = 0, maxR = 0;
+    const cells = new Set();
+    for (const [c, r] of shape.cells) {
+        if (c > maxC) maxC = c;
+        if (r > maxR) maxR = r;
+        cells.add(`${c},${r}`);
+    }
+
+    const offsetX = -((maxC + 1) * cellSize) / 2;
+    const offsetY = -((maxR + 1) * cellSize) / 2;
+    const pad = Math.max(2, cellSize * 0.08);
+
+    for (const [c, r] of shape.cells) {
+        const x = offsetX + c * cellSize;
+        const y = offsetY + r * cellSize;
+        const left = x + pad;
+        const right = x + cellSize - pad;
+        const top = y + pad;
+        const bottom = y + cellSize - pad;
+
+        if (!cells.has(`${c},${r - 1}`)) { gfx.moveTo(left, top); gfx.lineTo(right, top); }
+        if (!cells.has(`${c},${r + 1}`)) { gfx.moveTo(left, bottom); gfx.lineTo(right, bottom); }
+        if (!cells.has(`${c - 1},${r}`)) { gfx.moveTo(left, top); gfx.lineTo(left, bottom); }
+        if (!cells.has(`${c + 1},${r}`)) { gfx.moveTo(right, top); gfx.lineTo(right, bottom); }
+    }
+}
+
+// Контур + мягкое свечение вокруг него, толщина считается от размера клетки,
+// чтобы он одинаково читался на любом разрешении.
+function buildInvalidOutline(shape, cellSize) {
+    const box = new Container();
+    const width = Math.max(2, Math.round(cellSize * 0.12));
+
+    const glow = new Graphics();
+    traceSilhouette(glow, shape, cellSize);
+    glow.stroke({ color: INVALID_OUTLINE_COLOR, width: width * 2.4, cap: 'round', join: 'round', alpha: 0.2 });
+
+    const line = new Graphics();
+    traceSilhouette(line, shape, cellSize);
+    line.stroke({ color: INVALID_OUTLINE_COLOR, width, cap: 'round', join: 'round', alpha: 1 });
+
+    box.addChild(glow);
+    box.addChild(line);
+    return box;
+}
+
+function destroyInvalidOutline(container) {
+    if (container._invalidOutlineTimer) {
+        clearTimeout(container._invalidOutlineTimer);
+        container._invalidOutlineTimer = null;
+    }
+    const outline = container._invalidOutline;
+    container._invalidOutline = null;
+    if (!outline) return;
+    if (outline.parent) outline.parent.removeChild(outline);
+    if (!outline.destroyed) outline.destroy({ children: true });
+}
+
+function fadeInvalidOutline(container) {
+    const outline = container._invalidOutline;
+    if (!outline || outline.destroyed) return;
+    const start = performance.now();
+    const step = () => {
+        if (container._invalidOutline !== outline || outline.destroyed) return;
+        const t = Math.min((performance.now() - start) / OUTLINE_FADE_MS, 1);
+        outline.alpha = 1 - t;
+        if (t < 1) requestAnimationFrame(step);
+        else destroyInvalidOutline(container);
+    };
+    requestAnimationFrame(step);
+}
+
+// Подсветка попытки взять заблокированную (серую) фигуру.
+// Вызывается только когда перетаскивание запрещено.
+export function flashQueueInvalid(index) {
+    const shape = getQueue()[index];
+    if (!shape) return;
+
+    const container = shapeContainers.get(shape.id);
+    if (!container) return;
+
+    destroyInvalidOutline(container);
+
+    const outline = buildInvalidOutline(shape, getLayout().queueCellSize);
+    outline.x = container.x;
+    outline.y = container.y;
+    outline.scale.x = container.scale.x;
+    outline.scale.y = container.scale.y;
+    outline.alpha = 1;
+    queueLayer.addChild(outline);
+
+    container._invalidOutline = outline;
+    container._invalidOutlineTimer = setTimeout(() => {
+        container._invalidOutlineTimer = null;
+        fadeInvalidOutline(container);
+    }, OUTLINE_HOLD_MS);
 }
 
 export function drawQueue() {
@@ -224,6 +401,7 @@ export function drawQueue() {
 
     for (const [id, c] of shapeContainers.entries()) {
         if (!visibleIds.has(id)) {
+            destroyInvalidOutline(c);
             queueLayer.removeChild(c);
             c.destroy();
             shapeContainers.delete(id);
@@ -236,16 +414,14 @@ export function drawQueue() {
 
         const target = getSlotTarget(i);
 
-        // Молоток всегда цветной, не проверяем canPlaceAnywhere
+        // Молоток всегда цветной, не проверяем размещаемость
+        const locked = isShapeLocked(shape);
         let color = getShapeColor(shape);
         let alpha = target.alpha;
 
-        if (!shape.isHammer) {
-            const canPlace = canPlaceAnywhere(shape);
-            if (!canPlace) {
-                color = 0x555555;
-                alpha = 0.5;
-            }
+        if (locked) {
+            color = 0x555555;
+            alpha = 0.5;
         }
 
         let c = shapeContainers.get(shape.id);
@@ -265,12 +441,22 @@ export function drawQueue() {
             c.scale.y = 1;
         }
 
-        if (isNew || c._lastCell !== target.cell || c._lastColor !== color || c._lastIsHammer !== shape.isHammer || c._lastAlpha !== alpha) {
+        // Фигура снова влезает на поле — запрет снят вместе с контуром.
+        // При смене размера клетки (ресайз) старый контур тоже убираем.
+        if (!locked || c._lastCell !== target.cell) {
+            destroyInvalidOutline(c);
+        }
+
+        // Ценник: его значение тоже влияет на перерисовку
+        const tag = Math.min(PRICE_TAG_MAX, shape.priceTag || 1);
+
+        if (isNew || c._lastCell !== target.cell || c._lastColor !== color || c._lastIsHammer !== shape.isHammer || c._lastAlpha !== alpha || c._lastTag !== tag) {
             renderShapeInContainer(c, shape, target.cell, color, alpha);
             c._lastCell = target.cell;
             c._lastColor = color;
             c._lastIsHammer = shape.isHammer;
             c._lastAlpha = alpha;
+            c._lastTag = tag;
         }
 
         c._targetX = target.x;
@@ -329,6 +515,101 @@ export function drawBoard() {
             drawBlock(block, x + 2, y + 2, l.cellSize - 4, color, theme);
             boardLayer.addChild(block);
         }
+    }
+}
+
+// ---------------- МИКРОАНИМАЦИЯ УСТАНОВКИ ----------------
+// Блоки только что поставленной фигуры на 150 мс «вспухают» на 5% и возвращаются.
+// Тайминг и амплитуда — как в казуальных референсах: быстрая атака (~50 мс),
+// мягкий возврат (~100 мс). Глазом почти не читается, но оживляет ход.
+const POPS = [];
+const POP_DURATION = 150;    // мс
+const POP_PEAK_AT = 0.35;    // доля времени до максимального размера
+const POP_SCALE = 0.05;      // +5% к размеру блока
+const BLOCK_INSET = 2;       // тот же отступ, что в drawBlock
+
+// Куда «расти» блоку: только в сторону внешних граней фигуры, чтобы соседние
+// блоки не наезжали друг на друга. Возвращает точку-опору (локальные координаты)
+// и разрешённые оси роста.
+function popTransform(hasLeft, hasRight, hasTop, hasBottom, size) {
+    const growX = !(hasLeft && hasRight);
+    const growY = !(hasTop && hasBottom);
+    return {
+        growX,
+        growY,
+        pivotX: hasLeft ? BLOCK_INSET : (hasRight ? BLOCK_INSET + size : BLOCK_INSET + size / 2),
+        pivotY: hasTop ? BLOCK_INSET : (hasBottom ? BLOCK_INSET + size : BLOCK_INSET + size / 2),
+    };
+}
+
+export function popPlacedShape(shape, col, row) {
+    if (!shape || shape.isHammer) return;
+
+    const l = getLayout();
+    const theme = getCurrentTheme();
+    const grid = getGrid();
+    const size = l.cellSize - BLOCK_INSET * 2;
+
+    const own = new Set();
+    for (const [dc, dr] of shape.cells) own.add(`${col + dc},${row + dr}`);
+
+    const now = performance.now();
+
+    for (const [dc, dr] of shape.cells) {
+        const c = col + dc;
+        const r = row + dr;
+        if (c < 0 || c >= BOARD_SIZE || r < 0 || r >= BOARD_SIZE) continue;
+
+        const val = grid[r][c];
+        if (val === 0) continue;   // блок уже убран (сгорел в линии)
+
+        const t = popTransform(
+            own.has(`${c - 1},${r}`),
+            own.has(`${c + 1},${r}`),
+            own.has(`${c},${r - 1}`),
+            own.has(`${c},${r + 1}`),
+            size
+        );
+        if (!t.growX && !t.growY) continue;   // блок зажат со всех сторон
+
+        const g = new Graphics();
+        drawBlock(g, BLOCK_INSET, BLOCK_INSET, size, getCellColor(val), theme);
+        g.pivot.set(t.pivotX, t.pivotY);
+
+        const { x, y } = cellToPixel(c, r);
+        g.x = x + t.pivotX;
+        g.y = y + t.pivotY;
+
+        effectsLayer.addChild(g);
+        POPS.push({ gfx: g, startTime: now, growX: t.growX, growY: t.growY });
+    }
+}
+
+function animatePops() {
+    if (POPS.length === 0) return;
+    const now = performance.now();
+
+    for (let i = POPS.length - 1; i >= 0; i--) {
+        const p = POPS[i];
+        const t = (now - p.startTime) / POP_DURATION;
+
+        if (t >= 1) {
+            effectsLayer.removeChild(p.gfx);
+            p.gfx.destroy();
+            POPS.splice(i, 1);
+            continue;
+        }
+
+        let s;
+        if (t < POP_PEAK_AT) {
+            const u = t / POP_PEAK_AT;
+            s = 1 + POP_SCALE * (1 - (1 - u) * (1 - u));   // быстрый рост с замедлением
+        } else {
+            const u = (t - POP_PEAK_AT) / (1 - POP_PEAK_AT);
+            s = 1 + POP_SCALE * (1 - u) * (1 - u);          // мягкий возврат
+        }
+
+        p.gfx.scale.set(p.growX ? s : 1, p.growY ? s : 1);
     }
 }
 
