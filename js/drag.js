@@ -7,7 +7,7 @@ import { blockDie, floatText, addTextToQueue, flashCells, screenShake, screenFla
 import { fxRays, fxConfetti, fxVignette } from './fx.js';
 import { getCurrentTheme } from './theme.js';
 import { EFFECTS } from './settings_effects/index.js';
-import { isGameOverVisible, animateHammerToPanel, showNewRecord, isRecordVisible } from './ui.js';
+import { isGameOverVisible, animateHammerToPanel, showNewRecord, isRecordVisible, isStartBonusVisible } from './ui.js';
 import { playPlace, playLine, playCombo, playHammer } from './sound.js';
 
 let ghost = null;
@@ -276,7 +276,7 @@ export function initDrag(onPlaced) {
     app.ticker.add(animateGhost);
 
     app.stage.on('pointerdown', (e) => {
-        if (isGameOverVisible() || isRecordVisible()) return;
+        if (isGameOverVisible() || isRecordVisible() || isStartBonusVisible()) return;
         if (dragging || returning) return;
 
         const queue = getQueue();

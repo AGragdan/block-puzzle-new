@@ -3,6 +3,7 @@ import { app, effectsLayer, floatLayer, boardLayer } from './render.js';
 import { getLayout, cellToPixel } from './layout.js';
 import { getCurrentTheme } from './theme.js';
 import { fxBloom, fxRings, fxSparkles, updateFx } from './fx.js';
+import { TEXT_HOLD, TEXT_FADE_DEFAULT, getSpecialTextFadeDuration } from './text_timing.js';
 
 const dying = [];
 const floaters = []; // для +X (летят вверх)
@@ -480,6 +481,16 @@ export function floatText(x, y, text, color = 0xffffff, sizeScale = 0.85, riseSc
 // Очередь появления текстов (последовательная)
 let globalTextTimer = 0;
 
+// Сколько раз уже показывали конкретное спецслово — от этого зависит
+// скорость его исчезновения (1–2 / 3–10 / 11+ показов).
+const specialTextShows = new Map();
+
+function nextSpecialFadeDuration(text) {
+    const shows = (specialTextShows.get(text) || 0) + 1;
+    specialTextShows.set(text, shows);
+    return getSpecialTextFadeDuration(shows);
+}
+
 // Основная функция добавления текста в очередь
 // type: 'line' | 'special' | 'bonus'
 // posY: смещение по Y от центра (для special)
@@ -535,7 +546,9 @@ export function addTextToQueue(text, color, type, delay, extra = {}) {
         x, y,
         offsetX, offsetY,
         startTime,
-        duration: 1200, // 2 секунды на анимацию
+        duration: 1200,              // общая анимация: появление и «поп»
+        fadeStart: TEXT_HOLD,        // когда начинается исчезновение
+        fadeDuration: TEXT_FADE_DEFAULT,
         type,
     });
 }
@@ -554,6 +567,12 @@ function updateTextQueue() {
             const l = getLayout();
             const isSpecial = item.type === 'special';
             const fontSize = l.cellSize * (isSpecial ? 1.3 : 1.0);
+
+            // Для спецнадписей скорость исчезновения зависит от числа показов
+            // этого слова (1–2 / 3–10 / 11+). Появление и «поп» не ускоряются.
+            if (isSpecial) {
+                item.fadeDuration = nextSpecialFadeDuration(item.text);
+            }
 
             const style = {
                 fontFamily: 'Pacifico',
@@ -613,9 +632,12 @@ function updateTextQueue() {
         }
         
         const elapsed = now - item.startTime;
-        const t = elapsed / item.duration;
-        
-        if (t >= 1) {
+        const t = Math.min(elapsed / item.duration, 1);
+
+        // Надпись убираем, когда она полностью растворилась.
+        // У спецнадписей fadeDuration сокращается с числом показов, поэтому
+        // они исчезают раньше, но «поп» и движение остаются прежними.
+        if (elapsed >= item.fadeStart + item.fadeDuration) {
             floatLayer.removeChild(item.gfx);
             item.gfx.destroy({ children: true });
             textQueue.splice(i, 1);
@@ -638,11 +660,11 @@ function updateTextQueue() {
             item.gfx.y = item.y + item.offsetY * t;
         }
         
-        // Прозрачность: держим до 60%, потом быстро таем
-        if (t < 0.6) {
+        // Прозрачность: держим полностью видимой, затем растворяем
+        if (elapsed <= item.fadeStart) {
             item.gfx.alpha = 1;
         } else {
-            item.gfx.alpha = 1 - (t - 0.6) / 0.4;
+            item.gfx.alpha = Math.max(0, 1 - (elapsed - item.fadeStart) / item.fadeDuration);
         }
     }
 }

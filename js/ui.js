@@ -28,6 +28,19 @@ let displayScore = 0;
 let targetDisplayScore = 0;
 let uiTickerAdded = false;
 
+// --- Стартовый попап «Несгораемая сумма» ---
+let startBonusLayer = null;
+let startBonusBox = null;
+let startBonusValue = null;
+let startBonusButton = null;
+let startBonusState = null;      // { amount, onApply, applied }
+let startBonusCount = null;      // рост числа в попапе
+let startBonusEnterStart = 0;    // анимация появления
+let startBonusHideStart = 0;     // анимация скрытия
+let startBonusHideFromAlpha = 1; // альфа в момент нажатия «СТАРТ»
+let startBonusHideFromScale = 1; // масштаб в момент нажатия «СТАРТ»
+let startBonusFlight = null;     // «перелёт» числа в счёт
+
 // --- Палитра HUD: тёмный оттенок цвета игрового поля + золотая отделка ---
 // Цвета карточки выводятся из theme.boardBg (у каждой темы свой тон),
 // буквы — белые с падающей тенью.
@@ -135,6 +148,179 @@ function hudTextShadow(blur = 2.5, distance = 1.5) {
     };
 }
 
+// Осветлить/затемнить цвет (factor > 1 — светлее, < 1 — темнее)
+function scaleColor(color, factor) {
+    const r = Math.min(255, Math.round(((color >> 16) & 0xff) * factor));
+    const g = Math.min(255, Math.round(((color >> 8) & 0xff) * factor));
+    const b = Math.min(255, Math.round((color & 0xff) * factor));
+    return (r << 16) | (g << 8) | b;
+}
+
+// Цвет текста, контрастный к заливке кнопки
+function contrastTextColor(color) {
+    return luminance(color) > 0.36 ? HUD.shadow : 0xFFFFFF;
+}
+
+// Тень для текста на кнопке: светлая на тёмной заливке, тёмная на светлой
+function buttonTextShadow(color) {
+    const darkText = contrastTextColor(color) === HUD.shadow;
+    return {
+        color: darkText ? 0xFFFFFF : 0x000000,
+        alpha: 0.28,
+        blur: 2,
+        distance: 1,
+        angle: Math.PI / 4,
+    };
+}
+
+// Панель в стиле верхнего HUD: мягкая тень, градиент, «стеклянный» блик,
+// внутренняя рамка и световые кромки. Используется в попапах и геймовере.
+function drawHudPanel(parent, x, y, w, h, radius) {
+    // Мягкая тень: три слоя с убывающей альфой
+    for (let i = 3; i >= 1; i--) {
+        const sh = new Graphics();
+        sh.roundRect(x, y + i * 1.8, w + i * 0.6, h, radius + i * 0.6);
+        sh.fill({ color: 0x000000, alpha: 0.09 });
+        parent.addChild(sh);
+    }
+
+    // Тело панели: вертикальный градиент + кант
+    const body = new Graphics();
+    const gradient = new FillGradient({
+        type: 'linear',
+        start: { x: 0, y: 0 },
+        end: { x: 0, y: 1 },
+        colorStops: [
+            { offset: 0, color: HUD.top },
+            { offset: 1, color: HUD.bottom },
+        ],
+        textureSpace: 'local',
+    });
+    body.roundRect(x, y, w, h, radius);
+    body.fill(gradient);
+    body.stroke({ color: HUD.rim, width: 2.5, alpha: 0.8 });
+    parent.addChild(body);
+
+    // Диагональный блик «стекла» — как у верхней панели
+    const gloss = new Graphics();
+    gloss.poly([
+        x + w * 0.13, y + h - radius * 0.75,
+        x + w * 0.23, y + radius * 0.75,
+        x + w * 0.41, y + radius * 0.75,
+        x + w * 0.31, y + h - radius * 0.75,
+    ]);
+    gloss.fill({ color: 0xFFFFFF, alpha: HUD.glossAlpha });
+    parent.addChild(gloss);
+
+    // Внутренняя рамка
+    const inner = new Graphics();
+    inner.roundRect(x + 4, y + 4, w - 8, h - 8, Math.max(2, radius - 4));
+    inner.stroke({ color: HUD.inner, width: 1, alpha: HUD.innerAlpha });
+    parent.addChild(inner);
+
+    // Светлая кромка сверху
+    const topEdge = new Graphics();
+    topEdge.moveTo(x + radius, y + 3);
+    topEdge.lineTo(x + w - radius, y + 3);
+    topEdge.stroke({ color: 0xFFFFFF, width: 1.5, alpha: HUD.topEdgeAlpha });
+    parent.addChild(topEdge);
+
+    // Цветная линия по нижней кромке
+    const bottomEdge = new Graphics();
+    bottomEdge.moveTo(x + radius * 0.9, y + h - 2.5);
+    bottomEdge.lineTo(x + w - radius * 0.9, y + h - 2.5);
+    bottomEdge.stroke({ color: HUD.rim, width: 1.5, alpha: HUD.goldEdgeAlpha });
+    parent.addChild(bottomEdge);
+
+    return body;
+}
+
+// Кнопка в стиле HUD: скруглённая «таблетка» с градиентом, кантом,
+// верхним бликом и мягкой тенью. Возвращает контейнер для текста/иконки.
+function makeHudButton(parent, x, y, w, h, baseColor) {
+    const radius = h / 2;
+    const btn = new Container();
+    btn.x = x;
+    btn.y = y;
+
+    const shadow = new Graphics();
+    shadow.roundRect(-w / 2 + 2, -h / 2 + 3.5, w, h, radius);
+    shadow.fill({ color: 0x000000, alpha: 0.16 });
+    btn.addChild(shadow);
+
+    const body = new Graphics();
+    const gradient = new FillGradient({
+        type: 'linear',
+        start: { x: 0, y: 0 },
+        end: { x: 0, y: 1 },
+        colorStops: [
+            { offset: 0, color: scaleColor(baseColor, 1.16) },
+            { offset: 1, color: scaleColor(baseColor, 0.8) },
+        ],
+        textureSpace: 'local',
+    });
+    body.roundRect(-w / 2, -h / 2, w, h, radius);
+    body.fill(gradient);
+    body.stroke({ color: scaleColor(baseColor, 0.62), width: 2, alpha: 0.9 });
+    btn.addChild(body);
+
+    // Верхний блик
+    const gloss = new Graphics();
+    gloss.roundRect(-w / 2 + h * 0.18, -h / 2 + h * 0.16, w - h * 0.36, h * 0.3, h * 0.15);
+    gloss.fill({ color: 0xFFFFFF, alpha: 0.16 });
+    btn.addChild(gloss);
+
+    parent.addChild(btn);
+    return btn;
+}
+
+// --- Иконка «щит» для несгораемой суммы ---
+function shieldPoints(x, y, size) {
+    const w = size * 0.84;
+    const h = size;
+    return [
+        x, y - h * 0.5,
+        x + w * 0.5, y - h * 0.3,
+        x + w * 0.5, y + h * 0.1,
+        x + w * 0.28, y + h * 0.36,
+        x, y + h * 0.5,
+        x - w * 0.28, y + h * 0.36,
+        x - w * 0.5, y + h * 0.1,
+        x - w * 0.5, y - h * 0.3,
+    ];
+}
+
+function drawShieldPath(g, x, y, size, color, alpha = 1) {
+    g.poly(shieldPoints(x, y, size));
+    g.closePath();
+    g.fill({ color, alpha });
+}
+
+function drawShieldIcon(parent, x, y, size) {
+    // мягкая тень
+    const shadow = new Graphics();
+    drawShieldPath(shadow, x, y + size * 0.09, size, 0x000000, 0.22);
+    parent.addChild(shadow);
+
+    // светлая окантовка
+    const rim = new Graphics();
+    drawShieldPath(rim, x, y, size * 1.08, scaleColor(HUD.gold, 1.35), 0.9);
+    parent.addChild(rim);
+
+    // золотой щит
+    const shield = new Graphics();
+    drawShieldPath(shield, x, y, size, HUD.gold);
+    parent.addChild(shield);
+
+    // галочка
+    const check = new Graphics();
+    check.moveTo(x - size * 0.16, y + size * 0.02);
+    check.lineTo(x - size * 0.02, y + size * 0.17);
+    check.lineTo(x + size * 0.2, y - size * 0.12);
+    check.stroke({ color: contrastTextColor(HUD.gold), width: Math.max(2, size * 0.1), join: 'round' });
+    parent.addChild(check);
+}
+
 let hudGlow = null;
 
 // --- Всплеск счёта: чем больше очков за ход, тем дольше крутится счётчик
@@ -158,8 +344,23 @@ function getScoreBurst(gained) {
 }
 
 export function initUI(onRestart, onRescue) {
+    const pendingStartBonus = startBonusState;
+
     gameOverCallback = onRestart;
     rescueCallback = onRescue;
+
+    // Пересборка UI (например, при resize): убираем летящее число
+    if (startBonusFlight) {
+        if (startBonusFlight.gfx.parent) {
+            startBonusFlight.gfx.parent.removeChild(startBonusFlight.gfx);
+        }
+        startBonusFlight.gfx.destroy({ children: true });
+        startBonusFlight = null;
+    }
+    startBonusCount = null;
+    startBonusEnterStart = 0;
+    startBonusHideStart = 0;
+    startBonusState = null;
 
     if (!uiLayer.parent) app.stage.addChild(uiLayer);
     uiLayer.removeChildren();
@@ -167,6 +368,13 @@ export function initUI(onRestart, onRescue) {
     buildUI();
     buildGameOverScreen();
     buildRecordPopup();
+    buildStartBonusPopup();
+
+    // Если попап был открыт и сумма ещё не начислена — показываем заново
+    if (pendingStartBonus && !pendingStartBonus.applied) {
+        showStartBonus(pendingStartBonus.amount, pendingStartBonus.onApply);
+    }
+    // Если сумма уже начислена — buildUI выставил актуальный счёт
 
     if (!uiTickerAdded) {
         app.ticker.add(animateUI);
@@ -477,34 +685,38 @@ function buildGameOverScreen() {
     overlay.fill({ color: 0x1a1a2e, alpha: 0.85 });
     gameOverLayer.addChild(overlay);
 
-    const panelRadius = fieldWidth * 0.45;
-    const panel = new Graphics();
-    panel.circle(fieldCenterX + 4, fieldCenterY + 4, panelRadius);
-    panel.fill({ color: 0x000000, alpha: 0.3 });
-    panel.circle(fieldCenterX, fieldCenterY, panelRadius);
-    panel.fill(0xffffff);
-    panel.stroke({ color: 0xffaa00, width: 4 });
-    gameOverLayer.addChild(panel);
+    // Панель в стиле верхнего HUD: градиент, отделка и «стеклянный» блик
+    const panelW = fieldWidth * 0.86;
+    const panelH = fieldWidth * 0.98;
+    const panelRadius = panelH * 0.16;
+    const panelX = fieldCenterX - panelW / 2;
+    const panelY = fieldCenterY - panelH / 2;
+
+    drawHudPanel(gameOverLayer, panelX, panelY, panelW, panelH, panelRadius);
+
+    // Мягкое свечение под счётом — как у числа в верхней панели
+    const scoreGlowY = fieldCenterY + panelH * 0.07;
+    const scoreGlow = new Graphics();
+    scoreGlow.circle(fieldCenterX, scoreGlowY, panelW * 0.15);
+    scoreGlow.fill({ color: HUD.glow, alpha: HUD.glowAlpha });
+    scoreGlow.circle(fieldCenterX, scoreGlowY, panelW * 0.095);
+    scoreGlow.fill({ color: HUD.glow, alpha: HUD.glowAlpha * 0.7 });
+    gameOverLayer.addChild(scoreGlow);
 
     const title = new Text({
         text: 'ОЙ!',
         style: {
             fontFamily: 'Pacifico',
-            fontSize: fieldWidth * 0.14,
-            fill: 0xff3366,
+            fontSize: fieldWidth * 0.13,
+            fill: HUD.text,
             align: 'center',
-            dropShadow: {
-                color: 0x000000,
-                alpha: 0.4,
-                blur: 4,
-                distance: 2,
-                angle: Math.PI / 4,
-            },
+            fontWeight: 'bold',
+            dropShadow: hudTextShadow(4, 2),
         },
     });
     title.anchor.set(0.5);
     title.x = fieldCenterX;
-    title.y = fieldCenterY - panelRadius * 0.55;
+    title.y = fieldCenterY - panelH * 0.34;
     gameOverLayer.addChild(title);
 
     const subtitle = new Text({
@@ -512,27 +724,30 @@ function buildGameOverScreen() {
         style: {
             fontFamily: 'Pacifico',
             fontSize: fieldWidth * 0.045,
-            fill: 0x666666,
+            fill: HUD.textSoft,
             align: 'center',
+            dropShadow: hudTextShadow(2, 1),
         },
     });
     subtitle.anchor.set(0.5);
     subtitle.x = fieldCenterX;
-    subtitle.y = fieldCenterY - panelRadius * 0.3;
+    subtitle.y = fieldCenterY - panelH * 0.22;
     gameOverLayer.addChild(subtitle);
 
     const scoreLabel = new Text({
         text: 'ВАШ СЧЁТ',
         style: {
             fontFamily: 'Pacifico',
-            fontSize: fieldWidth * 0.035,
-            fill: 0x999999,
+            fontSize: fieldWidth * 0.033,
+            fill: HUD.textSoft,
             align: 'center',
+            letterSpacing: 2,
+            dropShadow: hudTextShadow(2, 1),
         },
     });
     scoreLabel.anchor.set(0.5);
     scoreLabel.x = fieldCenterX;
-    scoreLabel.y = fieldCenterY - panelRadius * 0.05;
+    scoreLabel.y = fieldCenterY - panelH * 0.07;
     gameOverLayer.addChild(scoreLabel);
 
     const scoreValue = new Text({
@@ -540,129 +755,109 @@ function buildGameOverScreen() {
         style: {
             fontFamily: 'Pacifico',
             fontSize: fieldWidth * 0.12,
-            fill: 0xffaa00,
+            fill: HUD.text,
             align: 'center',
-            dropShadow: {
-                color: 0x000000,
-                alpha: 0.3,
-                blur: 4,
-                distance: 1,
-                angle: Math.PI / 4,
-            },
+            fontWeight: 'bold',
+            dropShadow: hudTextShadow(3, 2),
         },
     });
     scoreValue.anchor.set(0.5);
     scoreValue.x = fieldCenterX;
-    scoreValue.y = fieldCenterY + panelRadius * 0.15;
+    scoreValue.y = scoreGlowY;
     gameOverLayer.addChild(scoreValue);
     gameOverLayer._scoreValue = scoreValue;
 
-    const btn = new Container();
-    const btnWidth = fieldWidth * 0.65;
-    const btnHeight = fieldWidth * 0.13;
-    const btnBg = new Graphics();
-    btnBg.roundRect(-btnWidth / 2 + 3, -btnHeight / 2 + 3, btnWidth, btnHeight, btnHeight / 2);
-    btnBg.fill({ color: 0x000000, alpha: 0.2 });
-    btnBg.roundRect(-btnWidth / 2, -btnHeight / 2, btnWidth, btnHeight, btnHeight / 2);
-    btnBg.fill(0x4caf50);
-    btnBg.stroke({ color: 0xffffff, width: 3 });
-    btn.addChild(btnBg);
+    const btnH = fieldWidth * 0.105;
+    const btnW = panelW * 0.78;
+
+    // Основная кнопка — в цвет канта панели
+    const btn = makeHudButton(
+        gameOverLayer,
+        fieldCenterX,
+        fieldCenterY + panelH * 0.24,
+        btnW,
+        btnH,
+        HUD.rim
+    );
 
     const btnText = new Text({
         text: 'ИГРАТЬ СНОВА',
         style: {
             fontFamily: 'Pacifico',
-            fontSize: btnHeight * 0.4,
-            fill: 0xffffff,
+            fontSize: btnH * 0.42,
+            fill: contrastTextColor(HUD.rim),
             align: 'center',
-            dropShadow: {
-                color: 0x000000,
-                alpha: 0.5,
-                blur: 2,
-                distance: 1,
-                angle: Math.PI / 4,
-            },
+            fontWeight: 'bold',
+            dropShadow: buttonTextShadow(HUD.rim),
         },
     });
     btnText.anchor.set(0.5);
     btn.addChild(btnText);
 
-    btn.x = fieldCenterX;
-    btn.y = fieldCenterY + panelRadius * 0.55;
     btn.eventMode = 'static';
     btn.cursor = 'pointer';
-
     btn.on('pointerdown', (e) => e.stopPropagation());
     btn.on('pointerup', (e) => {
         e.stopPropagation();
         if (gameOverCallback) gameOverCallback();
     });
-    gameOverLayer.addChild(btn);
 
-    const rescueBtn = new Container();
-    const rescueWidth = fieldWidth * 0.65;
-    const rescueHeight = fieldWidth * 0.13;
-    const rescueBg = new Graphics();
-    rescueBg.roundRect(-rescueWidth / 2 + 3, -rescueHeight / 2 + 3, rescueWidth, rescueHeight, rescueHeight / 2);
-    rescueBg.fill({ color: 0x000000, alpha: 0.2 });
-    rescueBg.roundRect(-rescueWidth / 2, -rescueHeight / 2, rescueWidth, rescueHeight, rescueHeight / 2);
-    rescueBg.fill(0xffaa00);
-    rescueBg.stroke({ color: 0xffffff, width: 3 });
-    rescueBtn.addChild(rescueBg);
+    // Кнопка спасения — золотой акцент, как звезда рекорда
+    const rescueBtn = makeHudButton(
+        gameOverLayer,
+        fieldCenterX,
+        fieldCenterY + panelH * 0.375,
+        btnW,
+        btnH,
+        HUD.gold
+    );
 
-    const iconSize = rescueHeight * 0.4;
-    const iconX = -rescueWidth / 2 + rescueHeight * 0.6;
+    const rescueTextColor = contrastTextColor(HUD.gold);
+    const iconSize = btnH * 0.4;
+    const iconX = -btnW / 2 + btnH * 0.6;
     const playIcon = new Graphics();
     playIcon.moveTo(iconX, -iconSize / 2);
     playIcon.lineTo(iconX + iconSize, 0);
     playIcon.lineTo(iconX, iconSize / 2);
-    playIcon.fill(0x000000);
+    playIcon.fill(rescueTextColor);
     rescueBtn.addChild(playIcon);
 
     const rescueText = new Text({
         text: 'ПОЛУЧИТЬ МОЛОТОК',
         style: {
             fontFamily: 'Pacifico',
-            fontSize: rescueHeight * 0.3,
-            fill: 0x000000,
+            fontSize: btnH * 0.3,
+            fill: rescueTextColor,
             align: 'center',
-            dropShadow: {
-                color: 0xffffff,
-                alpha: 0.5,
-                blur: 2,
-                distance: 1,
-                angle: Math.PI / 4,
-            },
+            fontWeight: 'bold',
+            dropShadow: buttonTextShadow(HUD.gold),
         },
     });
     rescueText.anchor.set(0.5);
     rescueText.x = iconSize * 0.8;
     rescueBtn.addChild(rescueText);
 
-    rescueBtn.x = fieldCenterX;
-    rescueBtn.y = fieldCenterY + panelRadius * 0.55 + btnHeight * 1.3;
     rescueBtn.eventMode = 'static';
     rescueBtn.cursor = 'pointer';
-
     rescueBtn.on('pointerdown', (e) => e.stopPropagation());
     rescueBtn.on('pointerup', (e) => {
         e.stopPropagation();
         if (rescueCallback) rescueCallback();
     });
-    gameOverLayer.addChild(rescueBtn);
 
     const rescueHint = new Text({
         text: 'Доступно один раз',
         style: {
             fontFamily: 'Pacifico',
             fontSize: fieldWidth * 0.03,
-            fill: 0x999999,
+            fill: HUD.textSoft,
             align: 'center',
+            dropShadow: hudTextShadow(1.5, 1),
         },
     });
     rescueHint.anchor.set(0.5);
     rescueHint.x = fieldCenterX;
-    rescueHint.y = rescueBtn.y + rescueHeight * 0.7;
+    rescueHint.y = fieldCenterY + panelH * 0.465;
     gameOverLayer.addChild(rescueHint);
 
     gameOverLayer._rescueBtn = rescueBtn;
@@ -696,30 +891,28 @@ function buildRecordPopup() {
 
     const panelW = fieldWidth * 0.82;
     const panelH = fieldWidth * 0.72;
-    const radius = fieldWidth * 0.07;
+    const radius = panelH * 0.16;
 
-    const panel = new Graphics();
-    panel.roundRect(-panelW / 2 + 4, -panelH / 2 + 5, panelW, panelH, radius);
-    panel.fill({ color: 0x000000, alpha: 0.3 });
-    panel.roundRect(-panelW / 2, -panelH / 2, panelW, panelH, radius);
-    panel.fill(0xffffff);
-    panel.stroke({ color: 0xffaa00, width: 4 });
-    box.addChild(panel);
+    // Панель в стиле верхнего HUD
+    drawHudPanel(box, -panelW / 2, -panelH / 2, panelW, panelH, radius);
+
+    // Свечение за значением рекорда — как у счёта в верхней панели
+    const valueY = panelH * 0.17;
+    const glow = new Graphics();
+    glow.circle(0, valueY, panelW * 0.16);
+    glow.fill({ color: HUD.glow, alpha: HUD.glowAlpha });
+    glow.circle(0, valueY, panelW * 0.1);
+    glow.fill({ color: HUD.glow, alpha: HUD.glowAlpha * 0.7 });
+    box.addChild(glow);
 
     const star = new Text({
         text: '★',
         style: {
             fontFamily: 'Pacifico',
             fontSize: fieldWidth * 0.11,
-            fill: 0xffc93c,
+            fill: HUD.gold,
             align: 'center',
-            dropShadow: {
-                color: 0x000000,
-                alpha: 0.25,
-                blur: 3,
-                distance: 1,
-                angle: Math.PI / 4,
-            },
+            dropShadow: hudTextShadow(2, 1),
         },
     });
     star.anchor.set(0.5);
@@ -731,15 +924,10 @@ function buildRecordPopup() {
         style: {
             fontFamily: 'Pacifico',
             fontSize: fieldWidth * 0.075,
-            fill: 0xffaa00,
+            fill: HUD.text,
             align: 'center',
-            dropShadow: {
-                color: 0x000000,
-                alpha: 0.25,
-                blur: 3,
-                distance: 1,
-                angle: Math.PI / 4,
-            },
+            fontWeight: 'bold',
+            dropShadow: hudTextShadow(3, 1.5),
         },
     });
     title.anchor.set(0.5);
@@ -751,8 +939,10 @@ function buildRecordPopup() {
         style: {
             fontFamily: 'Pacifico',
             fontSize: fieldWidth * 0.035,
-            fill: 0x999999,
+            fill: HUD.textSoft,
             align: 'center',
+            letterSpacing: 2,
+            dropShadow: hudTextShadow(2, 1),
         },
     });
     label.anchor.set(0.5);
@@ -764,52 +954,34 @@ function buildRecordPopup() {
         style: {
             fontFamily: 'Pacifico',
             fontSize: fieldWidth * 0.13,
-            fill: 0xffaa00,
+            fill: HUD.text,
             align: 'center',
-            dropShadow: {
-                color: 0x000000,
-                alpha: 0.3,
-                blur: 4,
-                distance: 1,
-                angle: Math.PI / 4,
-            },
+            fontWeight: 'bold',
+            dropShadow: hudTextShadow(3, 2),
         },
     });
     value.anchor.set(0.5);
-    value.y = panelH * 0.17;
+    value.y = valueY;
     box.addChild(value);
 
     const btnW = panelW * 0.5;
     const btnH = fieldWidth * 0.12;
-    const btn = new Container();
-    const btnBg = new Graphics();
-    btnBg.roundRect(-btnW / 2 + 3, -btnH / 2 + 3, btnW, btnH, btnH / 2);
-    btnBg.fill({ color: 0x000000, alpha: 0.2 });
-    btnBg.roundRect(-btnW / 2, -btnH / 2, btnW, btnH, btnH / 2);
-    btnBg.fill(0x4caf50);
-    btnBg.stroke({ color: 0xffffff, width: 3 });
-    btn.addChild(btnBg);
+    const btn = makeHudButton(box, 0, panelH * 0.375, btnW, btnH, HUD.rim);
 
     const btnText = new Text({
         text: 'ОК',
         style: {
             fontFamily: 'Pacifico',
             fontSize: btnH * 0.45,
-            fill: 0xffffff,
+            fill: contrastTextColor(HUD.rim),
             align: 'center',
-            dropShadow: {
-                color: 0x000000,
-                alpha: 0.5,
-                blur: 2,
-                distance: 1,
-                angle: Math.PI / 4,
-            },
+            fontWeight: 'bold',
+            dropShadow: buttonTextShadow(HUD.rim),
         },
     });
     btnText.anchor.set(0.5);
     btn.addChild(btnText);
 
-    btn.y = panelH * 0.36;
     btn.eventMode = 'static';
     btn.cursor = 'pointer';
     btn.on('pointerdown', (e) => e.stopPropagation());
@@ -817,12 +989,114 @@ function buildRecordPopup() {
         e.stopPropagation();
         hideRecordPopup();
     });
-    box.addChild(btn);
 
     recordLayer._box = box;
     recordLayer._value = value;
 
     uiLayer.addChild(recordLayer);
+}
+
+// Попап «Несгораемая сумма» — показывается в начале новой игры
+function buildStartBonusPopup() {
+    const l = getLayout();
+    const cx = l.boardX + l.boardPixelSize / 2;
+    const cy = l.boardY + l.boardPixelSize / 2;
+    const fieldWidth = l.boardPixelSize;
+
+    startBonusLayer = new Container();
+    startBonusLayer.visible = false;
+
+    const overlay = new Graphics();
+    overlay.rect(0, 0, l.screenW, l.screenH);
+    overlay.fill({ color: 0x1a1a2e, alpha: 0.82 });
+    overlay.eventMode = 'static';
+    overlay.on('pointerdown', (e) => e.stopPropagation());
+    startBonusLayer.addChild(overlay);
+
+    // Всё содержимое — в отдельном контейнере для анимации появления/скрытия
+    const box = new Container();
+    box.x = cx;
+    box.y = cy;
+    startBonusLayer.addChild(box);
+
+    const panelW = fieldWidth * 0.82;
+    const panelH = fieldWidth * 0.70;
+    const radius = panelH * 0.16;
+
+    drawHudPanel(box, -panelW / 2, -panelH / 2, panelW, panelH, radius);
+
+    // Мягкое свечение под суммой — как у счёта в верхней панели
+    const valueY = panelH * 0.05;
+    const valueGlow = new Graphics();
+    valueGlow.circle(0, valueY, panelW * 0.16);
+    valueGlow.fill({ color: HUD.glow, alpha: HUD.glowAlpha });
+    valueGlow.circle(0, valueY, panelW * 0.10);
+    valueGlow.fill({ color: HUD.glow, alpha: HUD.glowAlpha * 0.7 });
+    box.addChild(valueGlow);
+
+    // Щит — символ сохранённой суммы
+    drawShieldIcon(box, 0, -panelH * 0.38, fieldWidth * 0.10);
+
+    const label = new Text({
+        text: 'Ваша несгораемая сумма:',
+        style: {
+            fontFamily: 'Pacifico',
+            fontSize: fieldWidth * 0.042,
+            fill: HUD.textSoft,
+            align: 'center',
+            dropShadow: hudTextShadow(2, 1),
+        },
+    });
+    label.anchor.set(0.5);
+    label.y = -panelH * 0.22;
+    box.addChild(label);
+
+    const value = new Text({
+        text: '0',
+        style: {
+            fontFamily: 'Pacifico',
+            fontSize: fieldWidth * 0.16,
+            fill: HUD.text,
+            align: 'center',
+            fontWeight: 'bold',
+            dropShadow: hudTextShadow(4, 2),
+        },
+    });
+    value.anchor.set(0.5);
+    value.y = valueY;
+    box.addChild(value);
+
+    const btnH = fieldWidth * 0.11;
+    const btnW = panelW * 0.62;
+    const btn = makeHudButton(box, 0, panelH * 0.37, btnW, btnH, HUD.gold);
+
+    const btnText = new Text({
+        text: 'СТАРТ',
+        style: {
+            fontFamily: 'Pacifico',
+            fontSize: btnH * 0.45,
+            fill: contrastTextColor(HUD.gold),
+            align: 'center',
+            fontWeight: 'bold',
+            dropShadow: buttonTextShadow(HUD.gold),
+        },
+    });
+    btnText.anchor.set(0.5);
+    btn.addChild(btnText);
+
+    btn.eventMode = 'static';
+    btn.cursor = 'pointer';
+    btn.on('pointerdown', (e) => e.stopPropagation());
+    btn.on('pointerup', (e) => {
+        e.stopPropagation();
+        confirmStartBonus();
+    });
+
+    startBonusBox = box;
+    startBonusValue = value;
+    startBonusButton = btn;
+
+    uiLayer.addChild(startBonusLayer);
 }
 
 export function showGameOver(score, canRescue) {
@@ -858,6 +1132,198 @@ export function hideRecordPopup() {
 
 export function isRecordVisible() {
     return !!(recordLayer && recordLayer.visible);
+}
+
+// Мгновенно сбрасывает отображаемый счёт в 0 (перед стартовой анимацией)
+export function resetScoreDisplay() {
+    displayScore = 0;
+    targetDisplayScore = 0;
+    scoreTween = null;
+    if (scoreText) {
+        scoreText.text = '0';
+        scoreText.scale.set(1);
+    }
+}
+
+export function isStartBonusVisible() {
+    return !!startBonusState;
+}
+
+// Показывает попап «Несгораемая сумма». onApply вызывается в момент,
+// когда число полетело в счёт — там игра начисляет сумму.
+export function showStartBonus(amount, onApply) {
+    if (!startBonusLayer || !startBonusValue) return;
+
+    const value = Math.max(0, Math.floor(amount) || 0);
+    if (value <= 0) return;
+
+    startBonusState = { amount: value, onApply: onApply || null, applied: false };
+    startBonusCount = { to: value, startTime: performance.now(), duration: 950 };
+    startBonusEnterStart = performance.now();
+    startBonusHideStart = 0;
+    startBonusHideFromAlpha = 1;
+    startBonusHideFromScale = 1;
+    startBonusFlight = null;
+
+    startBonusValue.text = '0';
+    startBonusValue.scale.set(1);
+    startBonusBox.scale.set(0.9);
+    startBonusButton.visible = true;
+    startBonusButton.eventMode = 'static';
+
+    startBonusLayer.alpha = 0;
+    startBonusLayer.visible = true;
+}
+
+function confirmStartBonus() {
+    if (!startBonusState || startBonusState.applied) return;
+
+    startBonusState.applied = true;
+    startBonusCount = null;
+    startBonusHideStart = performance.now();
+    startBonusHideFromAlpha = startBonusLayer ? startBonusLayer.alpha : 1;
+    startBonusHideFromScale = startBonusBox ? startBonusBox.scale.x : 1;
+
+    startBonusButton.visible = false;
+    startBonusButton.eventMode = 'none';
+
+    // В момент нажатия показываем полную сумму
+    startBonusValue.text = String(startBonusState.amount);
+    startBonusValue.scale.set(1);
+
+    const fromX = startBonusBox.x + startBonusValue.x * startBonusBox.scale.x;
+    const fromY = startBonusBox.y + startBonusValue.y * startBonusBox.scale.y;
+
+    if (startBonusState.onApply) startBonusState.onApply();
+
+    // Счёт растёт синхронно с перелётом числа
+    targetDisplayScore = getTotalScore();
+    scoreTween = {
+        from: displayScore,
+        to: targetDisplayScore,
+        startTime: performance.now(),
+        duration: 560,
+        peak: 1.08,
+    };
+
+    spawnFlyingAmount(fromX, fromY, startBonusState.amount);
+}
+
+// Копия числа, которая летит из попапа в значение счёта
+function spawnFlyingAmount(fromX, fromY, amount) {
+    const l = getLayout();
+    const fontSize = l.boardPixelSize * 0.16;
+
+    const gfx = new Text({
+        text: String(amount),
+        style: {
+            fontFamily: 'Pacifico',
+            fontSize,
+            fill: HUD.text,
+            align: 'center',
+            fontWeight: 'bold',
+            dropShadow: hudTextShadow(4, 2),
+        },
+    });
+    gfx.anchor.set(0.5);
+    gfx.x = fromX;
+    gfx.y = fromY;
+    uiLayer.addChild(gfx);
+
+    const toX = scoreText ? scoreText.x : fromX;
+    const toY = scoreText ? scoreText.y : fromY;
+    const toScale = scoreText ? Math.min(1, (l.cellSize * 0.95) / fontSize) : 0.75;
+
+    startBonusFlight = {
+        gfx,
+        fromX,
+        fromY,
+        toX,
+        toY,
+        fromScale: 1,
+        toScale,
+        arc: l.cellSize * 1.2,
+        startTime: performance.now(),
+        duration: 620,
+    };
+}
+
+function finishStartBonus() {
+    startBonusState = null;
+    startBonusCount = null;
+    startBonusEnterStart = 0;
+    startBonusHideStart = 0;
+    startBonusHideFromAlpha = 1;
+    startBonusHideFromScale = 1;
+
+    if (startBonusLayer) {
+        startBonusLayer.visible = false;
+        startBonusLayer.alpha = 1;
+    }
+    if (startBonusBox) startBonusBox.scale.set(1);
+    if (startBonusValue) {
+        startBonusValue.text = '0';
+        startBonusValue.scale.set(1);
+    }
+    if (startBonusButton) {
+        startBonusButton.visible = true;
+        startBonusButton.eventMode = 'static';
+    }
+}
+
+function animateStartBonus() {
+    if (!startBonusLayer || !startBonusLayer.visible || !startBonusState) return;
+
+    const now = performance.now();
+
+    if (!startBonusState.applied) {
+        // Появление панели
+        if (startBonusEnterStart) {
+            const t = Math.min((now - startBonusEnterStart) / 200, 1);
+            const e = 1 - Math.pow(1 - t, 3);
+            startBonusLayer.alpha = e;
+            startBonusBox.scale.set(0.9 + 0.1 * e);
+            if (t >= 1) startBonusEnterStart = 0;
+        }
+
+        // Плавный рост числа от 0 до суммы
+        if (startBonusCount) {
+            const t = Math.min((now - startBonusCount.startTime) / startBonusCount.duration, 1);
+            const e = 1 - Math.pow(1 - t, 3);
+            startBonusValue.text = String(Math.round(startBonusCount.to * e));
+            startBonusValue.scale.set(1 + Math.sin(Math.PI * t) * 0.03);
+            if (t >= 1) {
+                startBonusValue.text = String(startBonusCount.to);
+                startBonusValue.scale.set(1);
+                startBonusCount = null;
+            }
+        }
+    } else if (startBonusHideStart) {
+        // Скрытие панели после нажатия «СТАРТ»
+        const t = Math.min((now - startBonusHideStart) / 220, 1);
+        const e = 1 - Math.pow(1 - t, 3);
+        startBonusLayer.alpha = Math.max(0, startBonusHideFromAlpha * (1 - e));
+        startBonusBox.scale.set(startBonusHideFromScale + (0.9 - startBonusHideFromScale) * e);
+    }
+
+    // Перелёт числа в значение счёта
+    if (startBonusFlight) {
+        const f = startBonusFlight;
+        const t = Math.min((now - f.startTime) / f.duration, 1);
+        const e = 1 - Math.pow(1 - t, 3);
+
+        f.gfx.x = f.fromX + (f.toX - f.fromX) * e;
+        f.gfx.y = f.fromY + (f.toY - f.fromY) * e - Math.sin(Math.PI * e) * f.arc;
+        f.gfx.scale.set(f.fromScale + (f.toScale - f.fromScale) * e);
+        f.gfx.alpha = t < 0.82 ? 1 : Math.max(0, 1 - (t - 0.82) / 0.18);
+
+        if (t >= 1) {
+            if (f.gfx.parent) f.gfx.parent.removeChild(f.gfx);
+            f.gfx.destroy({ children: true });
+            startBonusFlight = null;
+            finishStartBonus();
+        }
+    }
 }
 
 export function showNewRecord() {
@@ -993,6 +1459,8 @@ function animateUI() {
             recordStar.visible = false;
         }
     }
+
+    animateStartBonus();
 }
 
 export function drawUI() {

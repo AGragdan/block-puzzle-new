@@ -1,7 +1,7 @@
 import { initRender, onResize, app, drawBoard, drawQueue, drawBackground, getCellColor } from './render.js';
 import { updateLayout } from './layout.js';
-import { initBoard, getHasHammer, isGameStuck, loadBestScore, isGameOver, resetGame, getTotalScore, findRescueCells } from './core.js';
-import { initQueue, getQueue, replaceWithHammer, resetQueue, giveGuaranteedShape } from './pieces.js';
+import { initBoard, getHasHammer, isGameStuck, loadBestScore, isGameOver, resetGame, getTotalScore, findRescueCells, getProtectedScore, addStartingScore } from './core.js';
+import { initQueue, getQueue, replaceWithHammer, resetQueue } from './pieces.js';
 import { initDrag } from './drag.js';
 import { initSound, playGameOver } from './sound.js';
 import { 
@@ -16,7 +16,7 @@ import {
     isGrayWaveActive,
     blockDie
 } from './effects.js';
-import { initUI, drawUI, uiLayer, showGameOver, hideGameOver } from './ui.js';
+import { initUI, drawUI, uiLayer, showGameOver, hideGameOver, showStartBonus, resetScoreDisplay } from './ui.js';
 import { getCurrentTheme } from './theme.js';
 import { initYSDK, gameReady, showRewardAd, showInterstitial } from './ysdk.js';
 import { initScene, checkIntroComplete } from './intro.js';
@@ -81,7 +81,15 @@ async function start() {
 
     let justRescued = false;
     let rescueAdUsed = false;
-    let guaranteedGiven = 0;
+
+    // Несгораемая сумма: половина рекорда. Показываем её перед новой игрой,
+    // а по кнопке «СТАРТ» зачисляем в счёт (число перелетает в верхнюю панель).
+    const openStartBonus = () => {
+        const amount = getProtectedScore();
+        if (amount <= 0) return;
+        resetScoreDisplay();
+        showStartBonus(amount, () => addStartingScore(amount));
+    };
 
     const onRestart = () => {
         showInterstitial(() => {
@@ -90,12 +98,12 @@ async function start() {
             resetQueue();
             justRescued = false;
             rescueAdUsed = false;
-            guaranteedGiven = 0;
             initScene();
             drawBoard();
             drawQueue();
             drawUI();
             checkStuck();
+            openStartBonus();
         });
     };
 
@@ -136,6 +144,8 @@ async function start() {
 
     gameReady();
 
+    openStartBonus();
+
     const checkStuck = () => {
         const queue = getQueue();
         if (getHasHammer() && isGameStuck(queue) && !queue[0].isHammer) {
@@ -158,20 +168,11 @@ async function start() {
         }
 
         if (isGameOver(queue)) {
-            if (!getHasHammer() && rescueAdUsed && guaranteedGiven < 2) {
-                guaranteedGiven++;
-                giveGuaranteedShape();
-                drawQueue();
-                return;
-            }
-
             playGameOver();
             startGrayWave();
             setTimeout(() => {
                 showGameOver(getTotalScore(), !rescueAdUsed);
             }, 1500);
-        } else {
-            guaranteedGiven = 0;
         }
     };
 
