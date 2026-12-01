@@ -53,6 +53,7 @@ for (let run = 0; run < RUNS; run++) {
     const problems = [];
     if (q.length !== 3) problems.push(`длина ленты ${q.length}`);
     if (q.some(s => s.isHammer)) problems.push('в стартовой ленте молоток');
+    if (q.some(s => s.cells.length < 6)) problems.push('мелкая стартовая фигура');
 
     const forms = q.map(s => canonical(s.cells));
     const colors = q.map(s => s.colorIndex);

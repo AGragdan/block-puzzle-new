@@ -1,4 +1,4 @@
-import { getGrid, canPlaceAnywhere } from './core.js';
+import { getGrid, canPlaceAnywhere, getComboLines, shapeCanClearLine } from './core.js';
 import { BOARD_SIZE } from './layout.js';
 
 function rotate90(cells) {
@@ -84,10 +84,22 @@ addRotations(BASE_SHAPES.rect24, 12, 4, 1);
 addRotations(BASE_SHAPES.complex12, 15, 2, 1);
 addRotations(BASE_SHAPES.S4, 10, 8, 5);
 
+// Стартовый пул: верхние размерные группы (на текущем наборе — 12, 9, 8, 6 клеток).
+// Первые три фигуры берутся только из них, чтобы начало игры не было «мелким».
+const OPENING_LARGE_BAND = 4;
+const OPENING_SIZES = new Set(
+    [...new Set(SHAPES.map(s => s.cells.length))]
+        .sort((a, b) => b - a)
+        .slice(0, OPENING_LARGE_BAND)
+);
+const OPENING_SHAPES = SHAPES.filter(s => OPENING_SIZES.has(s.cells.length));
+
 let queue = [];
 let nextId = 1;
 const QUEUE_MAX = 3;
 export const PRICE_TAG_MAX = 99;
+// Комбо-ассист включается, когда серия уже стала комбо (2 линии подряд).
+const COMBO_ASSIST_MIN = 2;
 
 function makeShape(template) {
     return {
@@ -118,7 +130,7 @@ function getFillRatio() {
     return filled / (BOARD_SIZE * BOARD_SIZE);
 }
 
-function pickShape() {
+function pickWeightedShape(pool = SHAPES) {
     const fill = getFillRatio();
     let zone = 1;
     let blend = 0;
@@ -127,7 +139,7 @@ function pickShape() {
     else if (fill >= 0.7) { zone = 2; blend = (fill - 0.7) / 0.3; }
     else { zone = 1; blend = 0; }
 
-    const weights = SHAPES.map(s => {
+    const weights = pool.map(s => {
         let w1, w2;
         if (zone === 0) { w1 = s.wEmpty; w2 = s.wMid; }
         else if (zone === 1) { return s.wMid; }
@@ -137,14 +149,33 @@ function pickShape() {
 
     const total = weights.reduce((a, b) => a + b, 0);
     let roll = Math.random() * total;
-    let chosen = SHAPES[0];
+    let chosen = pool[0];
 
-    for (let i = 0; i < SHAPES.length; i++) {
+    for (let i = 0; i < pool.length; i++) {
         roll -= weights[i];
-        if (roll <= 0) { chosen = SHAPES[i]; break; }
+        if (roll <= 0) { chosen = pool[i]; break; }
     }
 
-    return makeShape(chosen);
+    return chosen;
+}
+
+function pickShape() {
+    // Комбо-ассист: если серия активна и в очереди нет фигуры, способной
+    // убрать линию, выдаём одну из фигур, которой можно продолжить серию.
+    // Это срабатывает только когда ход реально возможен, и не гарантирует
+    // конкретную фигуру — только что продолжение будет доступно.
+    if (getComboLines() >= COMBO_ASSIST_MIN) {
+        const queueHasClear = queue.some(s => !s.isHammer && shapeCanClearLine(s));
+        if (!queueHasClear) {
+            const candidates = SHAPES.filter(s => shapeCanClearLine(s));
+            if (candidates.length > 0) {
+                const chosen = candidates[Math.floor(Math.random() * candidates.length)];
+                return makeShape(chosen);
+            }
+        }
+    }
+
+    return makeShape(pickWeightedShape());
 }
 
 // Канонический ключ фигуры: одинаковый для всех поворотов.
@@ -181,18 +212,21 @@ function pickUnusedColor(usedColors) {
     return available[Math.floor(Math.random() * available.length)];
 }
 
-// Первые три фигуры игры: разные по форме (повороты — та же форма) и цвету.
+// Первые три фигуры игры: разные по форме (повороты — та же форма) и цвету,
+// только из верхних размерных групп (OPENING_SHAPES), чтобы старт был крупным.
 function pickOpeningShape(usedForms) {
+    const pool = OPENING_SHAPES.length > 0 ? OPENING_SHAPES : SHAPES;
+
     for (let attempt = 0; attempt < 30; attempt++) {
-        const candidate = pickShape();
-        if (!usedForms.has(canonicalKey(candidate.cells))) return candidate;
+        const candidate = pickWeightedShape(pool);
+        if (!usedForms.has(canonicalKey(candidate.cells))) return makeShape(candidate);
     }
 
-    const fitting = SHAPES.filter(s =>
+    const unique = pool.filter(s =>
         canPlaceAnywhere(s) && !usedForms.has(canonicalKey(s.cells))
     );
-    const pool = fitting.length > 0 ? fitting : SHAPES;
-    return makeShape(pool[Math.floor(Math.random() * pool.length)]);
+    const fallback = unique.length > 0 ? unique : pool;
+    return makeShape(fallback[Math.floor(Math.random() * fallback.length)]);
 }
 
 export function initQueue() {
