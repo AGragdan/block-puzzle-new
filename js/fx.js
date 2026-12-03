@@ -3,18 +3,19 @@
 import { Graphics, Container } from '../libs/pixi.min.mjs';
 import { effectsLayer } from './render.js';
 import { getLayout } from './layout.js';
+import { animNow } from './anim_clock.js';
 
 const active = [];
 
 function track(gfx, life, tick) {
     effectsLayer.addChild(gfx);
-    active.push({ gfx, life, startTime: performance.now(), tick });
+    active.push({ gfx, life, startTime: animNow(), tick });
 }
 
 
 export function updateFx() {
     if (active.length === 0) return;
-    const now = performance.now();
+    const now = animNow();
 
     for (let i = active.length - 1; i >= 0; i--) {
         const a = active[i];

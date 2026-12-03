@@ -4,6 +4,7 @@ import { initBoard, getHasHammer, isGameStuck, loadBestScore, isGameOver, resetG
 import { initQueue, getQueue, replaceWithHammer, resetQueue } from './pieces.js';
 import { initDrag } from './drag.js';
 import { initSound, playGameOver } from './sound.js';
+import { initPrizeMode, stopPrizeGame, isPrizeBusy, startPrizeGame } from './prize_mode.js';
 import { 
     initEffects, 
     blockFlickerActive, 
@@ -16,7 +17,7 @@ import {
     isGrayWaveActive,
     blockDie
 } from './effects.js';
-import { initUI, drawUI, uiLayer, showGameOver, hideGameOver, showStartBonus, resetScoreDisplay } from './ui.js';
+import { initUI, drawUI, uiLayer, showGameOver, hideGameOver, showStartBonus, resetScoreDisplay, isStartBonusVisible, isGameOverVisible, isPrizeIntroVisible, showPrizeIntro } from './ui.js';
 import { getCurrentTheme } from './theme.js';
 import { initYSDK, gameReady, showRewardAd, showInterstitial } from './ysdk.js';
 import { initScene, checkIntroComplete } from './intro.js';
@@ -94,6 +95,7 @@ async function start() {
     const onRestart = () => {
         showInterstitial(() => {
             hideGameOver();
+            stopPrizeGame();        // выходим из призовой игры, если она шла
             resetGame();
             resetQueue();
             justRescued = false;
@@ -147,6 +149,10 @@ async function start() {
     openStartBonus();
 
     const checkStuck = () => {
+        // Пока массив призовой игры «оседает» или открыт попап входа в приз,
+        // поле ещё меняется — не оцениваем.
+        if (isPrizeBusy() || isPrizeIntroVisible()) return;
+
         const queue = getQueue();
         if (getHasHammer() && isGameStuck(queue) && !queue[0].isHammer) {
             replaceWithHammer(0);
@@ -177,6 +183,22 @@ async function start() {
     };
 
     checkStuck();
+
+    // Призовая игра: после «оседания» массива поле переоцениваем заново
+    // (game over / автоподстановка молотка), поэтому передаём checkStuck.
+    initPrizeMode({ onFieldSettled: checkStuck });
+
+    // Быстрый просмотр призовой игры без долгого комбо: откройте index.html?prize=1
+    if (new URLSearchParams(window.location.search).has('prize')) {
+        const tryStartPrizeDemo = () => {
+            if (isStartBonusVisible() || isGameOverVisible()) {
+                setTimeout(tryStartPrizeDemo, 400);
+                return;
+            }
+            showPrizeIntro(() => startPrizeGame());
+        };
+        setTimeout(tryStartPrizeDemo, 600);
+    }
 
     initDrag((result) => {
         drawBoard();

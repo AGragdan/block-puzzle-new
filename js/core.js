@@ -200,6 +200,24 @@ export function addStartingScore(amount) {
     return totalScore;
 }
 
+// Начислить «плоские» очки вне логики комбо (сундучки призовой игры,
+// суперприз). Рекорд обновляется так же, как при обычном ходе.
+export function addBonusPoints(amount) {
+    const add = Math.max(0, Math.floor(amount) || 0);
+    if (add <= 0) return totalScore;
+    totalScore += add;
+    if (totalScore > bestScore) {
+        bestScore = totalScore;
+        saveBestScore();
+    }
+    return totalScore;
+}
+
+// Сброс бонусной серии (призовая игра завершает её).
+export function resetCombo() {
+    comboLines = 0;
+}
+
 export const SPECIAL_REWARDS = [
     { name: 'СУПЕР',    points: 100 },
     { name: 'МЕГА',     points: 200 },
@@ -213,10 +231,14 @@ export const SPECIAL_REWARDS = [
     { name: 'ТОП',      points: 50000 },
 ];
 
-export function awardPoints(cellsToPlace, linesCleared, removedCount, tagMultiplier = 1) {
+export function awardPoints(cellsToPlace, linesCleared, removedCount, tagMultiplier = 1, options = {}) {
+    const noCombo = !!options.noCombo;      // призовая игра: бонусные цепочки не действуют
+    // Фиксированные очки за ход (призовая игра): заменяют обычную формулу.
+    const fixed = typeof options.fixedPoints === 'number' ? options.fixedPoints : null;
     const placement = calcPlacementScore(cellsToPlace);
     // Ценник фигуры умножает только обычные (не комбо) очки за установку
-    const base = (placement.score + removedCount) * tagMultiplier;
+    const mult = noCombo ? 1 : tagMultiplier;
+    const base = fixed !== null ? fixed : (placement.score + removedCount) * mult;
     const scoredCells = placement.cells;
 
     let multiplier = 1;
@@ -228,7 +250,9 @@ export function awardPoints(cellsToPlace, linesCleared, removedCount, tagMultipl
     let specialText = '';
     let specialPoints = 0;
 
-    if (linesCleared > 0) {
+    if (noCombo) {
+        comboLines = 0;
+    } else if (linesCleared > 0) {
         comboLines += linesCleared;
         multiplier = 1 + comboLines;
         comboActive = true;
@@ -264,7 +288,8 @@ export function awardPoints(cellsToPlace, linesCleared, removedCount, tagMultipl
         base,
         multiplier,
         gained,
-        tagMultiplier,
+        tagMultiplier: mult,
+        bonusPoints,
         bonusPoints,
         specialActive,
         specialText,

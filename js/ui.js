@@ -3,6 +3,19 @@ import { app } from './render.js';
 import { getLayout } from './layout.js';
 import { getCurrentTheme } from './theme.js';
 import { getTotalScore, getBestScore, getHasHammer, getComboLines, SPECIAL_REWARDS } from './core.js';
+import { makeIconSprite } from './effects.js';
+import {
+    SCORE_GAIN_FONT,
+    SCORE_GAIN_ICON,
+    SCORE_GAIN_GAP,
+    SCORE_GAIN_SLIDE,
+    SCORE_GAIN_LIFE,
+    SCORE_GAIN_MAX,
+    getScoreGainSpot,
+    getScoreGainFrame,
+} from './score_gain.js';
+import { animNow, isAnimPaused, pauseAnimations, resumeAnimations } from './anim_clock.js';
+import { isPrizeVisualActive } from './prize_visual.js';
 
 export const uiLayer = new Container();
 
@@ -40,6 +53,20 @@ let startBonusHideStart = 0;     // анимация скрытия
 let startBonusHideFromAlpha = 1; // альфа в момент нажатия «СТАРТ»
 let startBonusHideFromScale = 1; // масштаб в момент нажатия «СТАРТ»
 let startBonusFlight = null;     // «перелёт» числа в счёт
+
+// --- Метка «+N 👍» рядом со счётом (поясняет всплывающее число над фигурой) ---
+let scoreGainLabels = [];        // живые метки: { node, startX, startY, toX, toY, slide, startTime }
+let hudPanelRect = null;         // геометрия верхней HUD-панели для привязки метки
+
+// --- Попап входа в призовую игру ---
+let prizeIntroLayer = null;
+let prizeIntroState = null;       // { onOk, visible }
+let prizeIntroStart = 0;          // время старта анимации появления
+
+// --- Попап суперприза призовой игры ---
+let superPrizeLayer = null;
+let superPrizeState = null;      // { amount, onOk, visible }
+let superPrizePopupStart = 0;    // время старта анимации появления
 
 // --- Палитра HUD: тёмный оттенок цвета игрового поля + золотая отделка ---
 // Цвета карточки выводятся из theme.boardBg (у каждой темы свой тон),
@@ -87,6 +114,28 @@ function luminance(color) {
 }
 
 function buildHudPalette() {
+    // Призовая игра: праздничная фиолетово-золотая панель вместо обычной.
+    if (isPrizeVisualActive()) {
+        return {
+            top: 0x5B1E86,
+            bottom: 0x2A0F4A,
+            rim: 0xFFC93C,
+            inner: 0xFFE28A,
+            gold: 0xFFD24A,
+            text: 0xFFFFFF,
+            textSoft: 0xFFE9A8,
+            glow: 0xFFD766,
+            shadow: 0x1A0730,
+            shadowAlpha: 0.6,
+            lightPanel: false,
+            glossAlpha: 0.14,
+            topEdgeAlpha: 0.4,
+            innerAlpha: 0.34,
+            goldEdgeAlpha: 0.65,
+            glowAlpha: 0.22,
+        };
+    }
+
     const theme = getCurrentTheme();
 
     let pal;
@@ -346,6 +395,9 @@ function getScoreBurst(gained) {
 export function initUI(onRestart, onRescue) {
     const pendingStartBonus = startBonusState;
 
+    // Палитра панели зависит от режима (обычная игра / призовая) — пересобираем
+    HUD = buildHudPalette();
+
     gameOverCallback = onRestart;
     rescueCallback = onRescue;
 
@@ -363,12 +415,30 @@ export function initUI(onRestart, onRescue) {
     startBonusState = null;
 
     if (!uiLayer.parent) app.stage.addChild(uiLayer);
+
+    // Пересборка UI (resize): сначала убираем живые метки «+N 👍» у счёта
+    clearScoreGainLabels();
+
+    // Страховка: после пересборки сцены анимации не должны остаться на паузе
+    resumeAnimations();
+
     uiLayer.removeChildren();
 
     buildUI();
     buildGameOverScreen();
     buildRecordPopup();
     buildStartBonusPopup();
+    buildPrizeIntroPopup();
+    buildSuperPrizePopup();
+
+    // Если попап суперприза был открыт (например, resize во время приза) —
+    // показываем его заново с той же суммой
+    if (superPrizeState && superPrizeState.visible) {
+        showSuperPrize(superPrizeState.amount, superPrizeState.onOk);
+    }
+    if (prizeIntroState && prizeIntroState.visible) {
+        showPrizeIntro(prizeIntroState.onOk);
+    }
 
     // Если попап был открыт и сумма ещё не начислена — показываем заново
     if (pendingStartBonus && !pendingStartBonus.applied) {
@@ -410,7 +480,7 @@ export function animateHammerToPanel() {
     const endY = hammerIcon.y;
     const endScale = (l.cellSize * 0.8) / bigSize;
 
-    const t0 = performance.now();
+    const t0 = animNow();
     const POP_IN = 120;
     const SETTLE = 100;
     const FLY = 450;
@@ -418,7 +488,7 @@ export function animateHammerToPanel() {
     const total = POP_IN + SETTLE + FLY + BUMP;
 
     const tick = () => {
-        const now = performance.now();
+        const now = animNow();
         const elapsed = now - t0;
         const t = Math.min(elapsed / total, 1);
 
@@ -469,6 +539,9 @@ function buildUI() {
     const panelX = l.boardX - panelMargin;
     const panelW = l.boardPixelSize + panelMargin * 2;
     const radius = panelH * 0.3;
+
+    // Запоминаем геометрию панели: к ней привязывается метка «+N 👍» у счёта
+    hudPanelRect = { x: panelX, y: panelY, w: panelW, h: panelH };
 
     // Мягкая тень: три слоя с убывающей альфой
     for (let i = 3; i >= 1; i--) {
@@ -668,6 +741,9 @@ function buildUI() {
     scoreText.text = String(Math.round(displayScore));
     scoreText.scale.set(1);
     bestText.text = String(getBestScore());
+
+    // Дети uiLayer уже отцеплены в initUI — ссылки на старые метки не нужны
+    scoreGainLabels = [];
 }
 
 function buildGameOverScreen() {
@@ -996,6 +1072,311 @@ function buildRecordPopup() {
     uiLayer.addChild(recordLayer);
 }
 
+// Попап входа в призовую игру — «ПРИЗОВОЙ РЕЖИМ» + ОК.
+function buildPrizeIntroPopup() {
+    const l = getLayout();
+    const cx = l.boardX + l.boardPixelSize / 2;
+    const cy = l.boardY + l.boardPixelSize / 2;
+    const fieldWidth = l.boardPixelSize;
+
+    prizeIntroLayer = new Container();
+    prizeIntroLayer.visible = false;
+
+    const overlay = new Graphics();
+    overlay.rect(0, 0, l.screenW, l.screenH);
+    overlay.fill({ color: 0x2A0F4A, alpha: 0.84 });
+    overlay.eventMode = 'static';
+    overlay.on('pointerdown', (e) => e.stopPropagation());
+    prizeIntroLayer.addChild(overlay);
+
+    const box = new Container();
+    box.x = cx;
+    box.y = cy;
+    prizeIntroLayer.addChild(box);
+
+    const panelW = fieldWidth * 0.86;
+    const panelH = fieldWidth * 0.66;
+    const radius = panelH * 0.16;
+
+    drawHudPanel(box, -panelW / 2, -panelH / 2, panelW, panelH, radius);
+
+    // Свечение за заголовком
+    const glow = new Graphics();
+    glow.circle(0, -panelH * 0.06, panelW * 0.2);
+    glow.fill({ color: HUD.glow, alpha: HUD.glowAlpha * 1.2 });
+    box.addChild(glow);
+
+    const star = new Text({
+        text: '★',
+        style: {
+            fontFamily: 'Pacifico',
+            fontSize: fieldWidth * 0.12,
+            fill: HUD.gold,
+            align: 'center',
+            dropShadow: hudTextShadow(3, 2),
+        },
+    });
+    star.anchor.set(0.5);
+    star.y = -panelH * 0.3;
+    box.addChild(star);
+
+    const title = new Text({
+        text: 'ПРИЗОВОЙ РЕЖИМ',
+        style: {
+            fontFamily: 'Pacifico',
+            fontSize: fieldWidth * 0.062,
+            fill: HUD.text,
+            align: 'center',
+            fontWeight: 'bold',
+            dropShadow: hudTextShadow(3, 1.5),
+        },
+    });
+    title.anchor.set(0.5);
+    title.y = -panelH * 0.1;
+    box.addChild(title);
+
+    const hint = new Text({
+        text: 'Поле заполнено фигурами.\nУбирайте линии — массив опускается,\nа сверху приезжают новые.',
+        style: {
+            fontFamily: 'Pacifico',
+            fontSize: fieldWidth * 0.036,
+            fill: HUD.textSoft,
+            align: 'center',
+            lineHeight: fieldWidth * 0.052,
+            dropShadow: hudTextShadow(2, 1),
+        },
+    });
+    hint.anchor.set(0.5);
+    hint.y = panelH * 0.08;
+    box.addChild(hint);
+
+    const btnW = panelW * 0.5;
+    const btnH = fieldWidth * 0.12;
+    const btn = makeHudButton(box, 0, panelH * 0.36, btnW, btnH, HUD.gold);
+
+    const btnText = new Text({
+        text: 'ОК',
+        style: {
+            fontFamily: 'Pacifico',
+            fontSize: btnH * 0.45,
+            fill: contrastTextColor(HUD.gold),
+            align: 'center',
+            fontWeight: 'bold',
+            dropShadow: buttonTextShadow(HUD.gold),
+        },
+    });
+    btnText.anchor.set(0.5);
+    btn.addChild(btnText);
+
+    btn.eventMode = 'static';
+    btn.cursor = 'pointer';
+    btn.on('pointerdown', (e) => e.stopPropagation());
+    btn.on('pointerup', (e) => {
+        e.stopPropagation();
+        confirmPrizeIntro();
+    });
+
+    prizeIntroLayer._box = box;
+    uiLayer.addChild(prizeIntroLayer);
+}
+
+export function showPrizeIntro(onOk) {
+    prizeIntroState = { onOk: onOk || null, visible: true };
+    if (!prizeIntroLayer) return;
+
+    prizeIntroLayer.visible = true;
+    prizeIntroLayer.alpha = 0;
+    prizeIntroLayer._box.scale.set(0.85);
+    prizeIntroStart = performance.now();
+}
+
+export function hidePrizeIntro() {
+    if (prizeIntroState) prizeIntroState.visible = false;
+    if (!prizeIntroLayer) return;
+    prizeIntroLayer.visible = false;
+    prizeIntroLayer.alpha = 1;
+    if (prizeIntroLayer._box) prizeIntroLayer._box.scale.set(1);
+    prizeIntroStart = 0;
+}
+
+export function isPrizeIntroVisible() {
+    return !!(prizeIntroLayer && prizeIntroLayer.visible);
+}
+
+function confirmPrizeIntro() {
+    const cb = prizeIntroState ? prizeIntroState.onOk : null;
+    hidePrizeIntro();
+    if (cb) cb();
+}
+
+// Попап суперприза призовой игры — «Поздравляем! Ваш СУПЕР ПРИЗ: N» + ОК.
+function buildSuperPrizePopup() {
+    const l = getLayout();
+    const cx = l.boardX + l.boardPixelSize / 2;
+    const cy = l.boardY + l.boardPixelSize / 2;
+    const fieldWidth = l.boardPixelSize;
+
+    superPrizeLayer = new Container();
+    superPrizeLayer.visible = false;
+
+    const overlay = new Graphics();
+    overlay.rect(0, 0, l.screenW, l.screenH);
+    overlay.fill({ color: 0x2A0F4A, alpha: 0.82 });
+    overlay.eventMode = 'static';
+    overlay.on('pointerdown', (e) => e.stopPropagation());
+    superPrizeLayer.addChild(overlay);
+
+    const box = new Container();
+    box.x = cx;
+    box.y = cy;
+    superPrizeLayer.addChild(box);
+
+    const panelW = fieldWidth * 0.86;
+    const panelH = fieldWidth * 0.74;
+    const radius = panelH * 0.16;
+
+    drawHudPanel(box, -panelW / 2, -panelH / 2, panelW, panelH, radius);
+
+    // Свечение под суммой
+    const valueY = panelH * 0.06;
+    const glow = new Graphics();
+    glow.circle(0, valueY, panelW * 0.19);
+    glow.fill({ color: HUD.glow, alpha: HUD.glowAlpha * 1.4 });
+    glow.circle(0, valueY, panelW * 0.11);
+    glow.fill({ color: HUD.glow, alpha: HUD.glowAlpha });
+    box.addChild(glow);
+
+    // Корона-звезда
+    const crown = new Text({
+        text: '★',
+        style: {
+            fontFamily: 'Pacifico',
+            fontSize: fieldWidth * 0.13,
+            fill: HUD.gold,
+            align: 'center',
+            dropShadow: hudTextShadow(3, 2),
+        },
+    });
+    crown.anchor.set(0.5);
+    crown.y = -panelH * 0.34;
+    box.addChild(crown);
+
+    const title = new Text({
+        text: 'Поздравляем!',
+        style: {
+            fontFamily: 'Pacifico',
+            fontSize: fieldWidth * 0.062,
+            fill: HUD.text,
+            align: 'center',
+            fontWeight: 'bold',
+            dropShadow: hudTextShadow(3, 1.5),
+        },
+    });
+    title.anchor.set(0.5);
+    title.y = -panelH * 0.15;
+    box.addChild(title);
+
+    const label = new Text({
+        text: 'ВАШ СУПЕР ПРИЗ',
+        style: {
+            fontFamily: 'Pacifico',
+            fontSize: fieldWidth * 0.038,
+            fill: HUD.textSoft,
+            align: 'center',
+            letterSpacing: 2,
+            dropShadow: hudTextShadow(2, 1),
+        },
+    });
+    label.anchor.set(0.5);
+    label.y = -panelH * 0.02;
+    box.addChild(label);
+
+    const value = new Text({
+        text: '0',
+        style: {
+            fontFamily: 'Pacifico',
+            fontSize: fieldWidth * 0.145,
+            fill: HUD.gold,
+            align: 'center',
+            fontWeight: 'bold',
+            dropShadow: hudTextShadow(4, 2),
+        },
+    });
+    value.anchor.set(0.5);
+    value.y = valueY;
+    box.addChild(value);
+
+    const btnW = panelW * 0.5;
+    const btnH = fieldWidth * 0.12;
+    const btn = makeHudButton(box, 0, panelH * 0.375, btnW, btnH, HUD.gold);
+
+    const btnText = new Text({
+        text: 'ОК',
+        style: {
+            fontFamily: 'Pacifico',
+            fontSize: btnH * 0.45,
+            fill: contrastTextColor(HUD.gold),
+            align: 'center',
+            fontWeight: 'bold',
+            dropShadow: buttonTextShadow(HUD.gold),
+        },
+    });
+    btnText.anchor.set(0.5);
+    btn.addChild(btnText);
+
+    btn.eventMode = 'static';
+    btn.cursor = 'pointer';
+    btn.on('pointerdown', (e) => e.stopPropagation());
+    btn.on('pointerup', (e) => {
+        e.stopPropagation();
+        confirmSuperPrize();
+    });
+
+    superPrizeLayer._box = box;
+    superPrizeLayer._value = value;
+
+    uiLayer.addChild(superPrizeLayer);
+}
+
+export function showSuperPrize(amount, onOk) {
+    const value = Math.max(0, Math.floor(amount) || 0);
+    superPrizeState = { amount: value, onOk: onOk || null, visible: true };
+
+    if (!superPrizeLayer) return;
+
+    superPrizeLayer._value.text = String(value);
+    superPrizeLayer.visible = true;
+    superPrizeLayer.alpha = 0;
+    superPrizeLayer._box.scale.set(0.85);
+    superPrizePopupStart = performance.now();
+}
+
+export function hideSuperPrize() {
+    if (superPrizeState) superPrizeState.visible = false;
+    if (!superPrizeLayer) return;
+    superPrizeLayer.visible = false;
+    superPrizeLayer.alpha = 1;
+    if (superPrizeLayer._box) superPrizeLayer._box.scale.set(1);
+    superPrizePopupStart = 0;
+}
+
+export function isSuperPrizeVisible() {
+    return !!(superPrizeLayer && superPrizeLayer.visible);
+}
+
+function confirmSuperPrize() {
+    const cb = superPrizeState ? superPrizeState.onOk : null;
+    hideSuperPrize();
+    if (cb) cb();
+}
+
+// Пересборка HUD и попапов: палитра панели зависит от темы и режима
+// (обычная игра / призовая). Вызывается при входе в призовую игру и на выходе.
+export function rebuildUI() {
+    if (!gameOverCallback && !rescueCallback) return;
+    initUI(gameOverCallback, rescueCallback);
+}
+
 // Попап «Несгораемая сумма» — показывается в начале новой игры
 function buildStartBonusPopup() {
     const l = getLayout();
@@ -1128,6 +1509,10 @@ export function hideRecordPopup() {
     recordLayer.alpha = 1;
     recordLayer._box.scale.set(1);
     recordPopupTween = 0;
+
+    // Попап закрыт (ОК / game over / рестарт) — анимации хода продолжаются
+    // с того места, где остановились, и проигрываются полностью.
+    resumeAnimations();
 }
 
 export function isRecordVisible() {
@@ -1158,8 +1543,8 @@ export function showStartBonus(amount, onApply) {
     if (value <= 0) return;
 
     startBonusState = { amount: value, onApply: onApply || null, applied: false };
-    startBonusCount = { to: value, startTime: performance.now(), duration: 950 };
-    startBonusEnterStart = performance.now();
+    startBonusCount = { to: value, startTime: animNow(), duration: 950 };
+    startBonusEnterStart = animNow();
     startBonusHideStart = 0;
     startBonusHideFromAlpha = 1;
     startBonusHideFromScale = 1;
@@ -1180,7 +1565,7 @@ function confirmStartBonus() {
 
     startBonusState.applied = true;
     startBonusCount = null;
-    startBonusHideStart = performance.now();
+    startBonusHideStart = animNow();
     startBonusHideFromAlpha = startBonusLayer ? startBonusLayer.alpha : 1;
     startBonusHideFromScale = startBonusBox ? startBonusBox.scale.x : 1;
 
@@ -1201,7 +1586,7 @@ function confirmStartBonus() {
     scoreTween = {
         from: displayScore,
         to: targetDisplayScore,
-        startTime: performance.now(),
+        startTime: animNow(),
         duration: 560,
         peak: 1.08,
     };
@@ -1243,7 +1628,7 @@ function spawnFlyingAmount(fromX, fromY, amount) {
         fromScale: 1,
         toScale,
         arc: l.cellSize * 1.2,
-        startTime: performance.now(),
+        startTime: animNow(),
         duration: 620,
     };
 }
@@ -1274,7 +1659,7 @@ function finishStartBonus() {
 function animateStartBonus() {
     if (!startBonusLayer || !startBonusLayer.visible || !startBonusState) return;
 
-    const now = performance.now();
+    const now = animNow();
 
     if (!startBonusState.applied) {
         // Появление панели
@@ -1326,11 +1711,151 @@ function animateStartBonus() {
     }
 }
 
+// ---- МЕТКА «+N 👍» РЯДОМ СО СЧЁТОМ ----
+// Игрок плохо понимал, что означает всплывающее число над фигурой. Поэтому,
+// когда за ход дают очки с ценником (👍), рядом со счётом появляется такая же
+// маленькая надпись «+N 👍»: она стоит правее счёта, «утекает» к числу и тает.
+
+// Освобождение метки: текстуры значков общие (кеш в effects.js), их не трогаем
+function disposeScoreGainNode(node) {
+    const kids = node.removeChildren();
+    for (const child of kids) {
+        if (child.__solidIcon) child.destroy();
+        else child.destroy({ texture: true });
+    }
+    node.destroy();
+}
+
+function clearScoreGainLabels() {
+    for (const item of scoreGainLabels) {
+        if (item.node.parent) item.node.parent.removeChild(item.node);
+        disposeScoreGainNode(item.node);
+    }
+    scoreGainLabels = [];
+}
+
+// amount — очки за ход; tier — тир ценника из getTagIconTier (цвет значка и числа)
+export function showScoreGain(amount, tier) {
+    if (!scoreText || !tier) return;
+
+    const value = Math.round(amount);
+    if (!(value > 0)) return;
+
+    const l = getLayout();
+    const fontSize = l.cellSize * SCORE_GAIN_FONT;
+    const iconSize = fontSize * SCORE_GAIN_ICON;
+    const gap = fontSize * SCORE_GAIN_GAP;
+
+    const text = new Text({
+        text: `+${value}`,
+        style: {
+            fontFamily: 'Pacifico',
+            fontSize,
+            fill: tier.fill,          // цвет числа = цвет пальца
+            align: 'left',
+            dropShadow: hudTextShadow(3, 1.5),
+        },
+    });
+    text.anchor.set(0, 0.5);
+
+    const node = new Container();
+    node.addChild(text);
+
+    // Ширина числа доступна после добавления в контейнер
+    const iconX = text.width + gap + iconSize / 2;
+
+    // Тень под значком
+    const iconShadow = makeIconSprite('👍', iconSize, 0x000000);
+    iconShadow.x = iconX + iconSize * 0.08;
+    iconShadow.y = iconSize * 0.1;
+    iconShadow.alpha = 0.35;
+
+    // Контур тира и заливка — как у значков на поле
+    const iconRim = makeIconSprite('👍', iconSize, tier.rim);
+    iconRim.x = iconX;
+    iconRim.scale.x *= 1.18;
+    iconRim.scale.y *= 1.18;
+
+    const iconFill = makeIconSprite('👍', iconSize, tier.fill);
+    iconFill.x = iconX;
+
+    node.addChild(iconShadow);
+    node.addChild(iconRim);
+    node.addChild(iconFill);
+
+    const labelWidth = text.width + gap + iconSize;
+
+    const panel = hudPanelRect || {
+        x: 0,
+        y: 0,
+        w: l.screenW,
+        h: l.cellSize * 2,
+    };
+
+    const spot = getScoreGainSpot({
+        cellSize: l.cellSize,
+        panelX: panel.x,
+        panelW: panel.w,
+        scoreCenterX: scoreText.x,
+        scoreCenterY: scoreText.y,
+        scoreWidth: scoreText.width,
+        labelWidth,
+    });
+
+    const slide = l.cellSize * SCORE_GAIN_SLIDE;
+    node.x = spot.x + slide;
+    node.y = spot.y;
+    node.alpha = 0;
+    node.scale.set(0.78);   // стартовый масштаб совпадает с первым кадром анимации
+    uiLayer.addChild(node);
+
+    scoreGainLabels.push({
+        node,
+        startX: spot.x,
+        startY: spot.y,
+        toX: spot.toX,
+        toY: spot.toY,
+        slide,
+        startTime: animNow(),
+    });
+
+    // Держим не больше SCORE_GAIN_MAX живых меток — старые убираем
+    while (scoreGainLabels.length > SCORE_GAIN_MAX) {
+        const old = scoreGainLabels.shift();
+        if (old.node.parent) old.node.parent.removeChild(old.node);
+        disposeScoreGainNode(old.node);
+    }
+}
+
+function animateScoreGainLabels(now) {
+    if (!scoreGainLabels.length) return;
+    const l = getLayout();
+
+    for (let i = scoreGainLabels.length - 1; i >= 0; i--) {
+        const item = scoreGainLabels[i];
+        const t = (now - item.startTime) / SCORE_GAIN_LIFE;
+        const f = getScoreGainFrame(t);
+
+        item.node.x = item.startX + item.slide * f.slide + (item.toX - item.startX) * f.move;
+        item.node.y = item.startY + (item.toY - item.startY) * f.move + f.bob * l.cellSize * SCORE_GAIN_FONT;
+        item.node.alpha = f.alpha;
+        item.node.scale.set(f.scale);
+
+        if (f.done) {
+            if (item.node.parent) item.node.parent.removeChild(item.node);
+            disposeScoreGainNode(item.node);
+            scoreGainLabels.splice(i, 1);
+        }
+    }
+}
+
 export function showNewRecord() {
     if (!bestText) return;
     const l = getLayout();
 
-    // 1. Звезда + подсветка рекорда на 3 секунды
+    // 1. Звезда + подсветка рекорда на 3 секунды.
+    // Эти анимации — часть самого попапа, они идут по реальному времени,
+    // даже когда анимации хода стоят на паузе.
     if (recordStar) {
         recordStar.visible = true;
         recordStar.alpha = 0;
@@ -1349,11 +1874,14 @@ export function showNewRecord() {
         recordLayer._box.scale.set(0.86);
         recordPopupTween = performance.now();
     }
+
+    // 3. Все анимации текущего хода замирают до нажатия «ОК»
+    pauseAnimations();
 }
 
 function animateUI() {
     if (scoreTween) {
-        const now = performance.now();
+        const now = animNow();
         const t = Math.min((now - scoreTween.startTime) / scoreTween.duration, 1);
         const e = 1 - Math.pow(1 - t, 2);          // мягкое замедление к концу
         displayScore = scoreTween.from + (scoreTween.to - scoreTween.from) * e;
@@ -1364,6 +1892,8 @@ function animateUI() {
         }
     } else if (Math.abs(targetDisplayScore - displayScore) < 0.5) {
         displayScore = targetDisplayScore;
+    } else if (isAnimPaused()) {
+        // На паузе счётчик не «дотекает» — ждём продолжения
     } else {
         displayScore += (targetDisplayScore - displayScore) * 0.15;
     }
@@ -1373,7 +1903,7 @@ function animateUI() {
 
         // «Раздувание» числа: быстро надулось (30% времени) и мягко сдулось
         if (scoreTween && scoreTween.peak > 1) {
-            const t = Math.min((performance.now() - scoreTween.startTime) / scoreTween.duration, 1);
+            const t = Math.min((animNow() - scoreTween.startTime) / scoreTween.duration, 1);
             let k;
             if (t < 0.3) {
                 const u = t / 0.3;
@@ -1391,7 +1921,7 @@ function animateUI() {
     if (hammerIcon) {
         if (getHasHammer()) {
             hammerIcon.alpha = 1;
-            const t = performance.now() / 400;
+            const t = animNow() / 400;
             const scale = 1 + Math.sin(t) * 0.1;
             hammerIcon.scale.set(scale);
         } else {
@@ -1402,7 +1932,7 @@ function animateUI() {
     if (comboText && comboText.visible) {
         const base = comboText._fitScale || 1;
         if (comboTween) {
-            const t = Math.min((performance.now() - comboTween.startTime) / comboTween.duration, 1);
+            const t = Math.min((animNow() - comboTween.startTime) / comboTween.duration, 1);
             let s;
             if (t < 0.5) s = 0.6 + (1.15 - 0.6) * (t / 0.5);
             else s = 1.15 - 0.15 * ((t - 0.5) / 0.5);
@@ -1412,7 +1942,7 @@ function animateUI() {
                 comboTween = null;
             }
         } else {
-            const t = performance.now() / 700;
+            const t = animNow() / 700;
             const s = base * (1 + Math.sin(t) * 0.05);
             comboText.scale.set(s);
         }
@@ -1420,7 +1950,7 @@ function animateUI() {
 
     // Дыхание золотого свечения под счётом
     if (hudGlow) {
-        hudGlow.alpha = 0.72 + 0.28 * Math.sin(performance.now() / 900);
+        hudGlow.alpha = 0.72 + 0.28 * Math.sin(animNow() / 900);
     }
 
     // Появление попапа «Новый рекорд»: лёгкий подскок + проявление
@@ -1433,6 +1963,32 @@ function animateUI() {
             recordLayer.alpha = 1;
             recordLayer._box.scale.set(1);
             recordPopupTween = 0;
+        }
+    }
+
+    // Появление попапа входа в призовую игру
+    if (prizeIntroLayer && prizeIntroLayer.visible && prizeIntroStart) {
+        const t = Math.min((performance.now() - prizeIntroStart) / 200, 1);
+        const e = 1 - Math.pow(1 - t, 3);
+        prizeIntroLayer.alpha = e;
+        prizeIntroLayer._box.scale.set(0.85 + 0.15 * e);
+        if (t >= 1) {
+            prizeIntroLayer.alpha = 1;
+            prizeIntroLayer._box.scale.set(1);
+            prizeIntroStart = 0;
+        }
+    }
+
+    // Появление попапа суперприза призовой игры
+    if (superPrizeLayer && superPrizeLayer.visible && superPrizePopupStart) {
+        const t = Math.min((performance.now() - superPrizePopupStart) / 200, 1);
+        const e = 1 - Math.pow(1 - t, 3);
+        superPrizeLayer.alpha = e;
+        superPrizeLayer._box.scale.set(0.85 + 0.15 * e);
+        if (t >= 1) {
+            superPrizeLayer.alpha = 1;
+            superPrizeLayer._box.scale.set(1);
+            superPrizePopupStart = 0;
         }
     }
 
@@ -1460,6 +2016,9 @@ function animateUI() {
         }
     }
 
+    // Метки «+N 👍» у счёта: появление, утекание в число, растворение
+    animateScoreGainLabels(animNow());
+
     animateStartBonus();
 }
 
@@ -1476,7 +2035,7 @@ export function drawUI() {
         scoreTween = {
             from: displayScore,
             to: newTarget,
-            startTime: performance.now(),
+            startTime: animNow(),
             duration: burst ? burst.duration : SCORE_TWEEN_BASE,
             peak: burst ? burst.peak : 1,
         };
@@ -1515,7 +2074,7 @@ export function drawUI() {
             const fit = comboText.width > maxW ? maxW / comboText.width : 1;
             comboText._fitScale = fit;
             comboText.scale.set(fit);
-            comboTween = { startTime: performance.now(), duration: 250 };
+            comboTween = { startTime: animNow(), duration: 250 };
         }
     }
 }

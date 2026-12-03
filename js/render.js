@@ -3,6 +3,12 @@ import { BOARD_SIZE, QUEUE_SLOTS, getLayout, cellToPixel } from './layout.js';
 import { getGrid, getHasHammer, isShapeLocked } from './core.js';
 import { getQueue, PRICE_TAG_MAX } from './pieces.js';
 import { getCurrentTheme } from './theme.js';
+import {
+    isPrizeVisualActive, getPrizeCellColor, drawGemBlock, drawChestBlock,
+    PRIZE_BOARD_BG, PRIZE_GRID_COLOR, PRIZE_BG_GRADIENT, PRIZE_PALETTE,
+} from './prize_visual.js';
+import { CHEST_VALUE } from './prize_field.js';
+import { animNow, isAnimPaused } from './anim_clock.js';
 import { blockFlickerActive, bgOverrideColor, bgOverrideAlpha, getGrayFactor } from './effects.js';
 
 export const app = new Application();
@@ -53,7 +59,8 @@ export function drawBackground() {
 
     if (!theme.backgroundGradient) return;
 
-    const { top, bottom } = theme.backgroundGradient;
+    const gradientColors = isPrizeVisualActive() ? PRIZE_BG_GRADIENT : theme.backgroundGradient;
+    const { top, bottom } = gradientColors;
 
     const gradient = new FillGradient({
         type: 'linear',
@@ -74,13 +81,18 @@ export function drawBackground() {
 
 export function getShapeColor(shape) {
     if (shape.isHammer) return 0xffaa00;
-    const palette = getCurrentTheme().palette;
+    const palette = isPrizeVisualActive() ? getPrizePalette() : getCurrentTheme().palette;
     return palette[shape.colorIndex % palette.length] || palette[0];
 }
 
 export function getCellColor(val) {
-    const palette = getCurrentTheme().palette;
+    const palette = isPrizeVisualActive() ? getPrizePalette() : getCurrentTheme().palette;
     return palette[(val - 1) % palette.length] || palette[0];
+}
+
+// В призовом режиме — своя яркая палитра самоцветов.
+function getPrizePalette() {
+    return PRIZE_PALETTE;
 }
 
 function lerpColor(a, b, t) {
@@ -154,8 +166,10 @@ function getSlotTarget(index) {
     const l = getLayout();
     const slotW = l.boardPixelSize / QUEUE_SLOTS;
     const cell = l.queueCellSize;
+    // Призовая игра: в ленте одна фигура — показываем её по центру.
+    const slot = getQueue().length === 1 ? 1 : index;
     return {
-        x: l.boardX + slotW * index + slotW / 2,
+        x: l.boardX + slotW * slot + slotW / 2,
         y: l.queueY + cell * 2,
         scale: 1,
         cell,
@@ -173,6 +187,7 @@ function getSpawnTarget() {
 }
 
 function animateQueue() {
+    if (isAnimPaused()) return;   // анимации хода на паузе — лента тоже замирает
     const speed = 0.2;
     for (const c of shapeContainers.values()) {
         c.x += (c._targetX - c.x) * speed;
@@ -221,7 +236,10 @@ function renderShapeInContainer(container, shape, cellSize, color, alpha) {
 
     for (const [c, r] of shape.cells) {
         const g = new Graphics();
-        drawBlock(g, offsetX + c * cellSize + 2, offsetY + r * cellSize + 2, cellSize - 4, color, theme);
+        const bx = offsetX + c * cellSize + 2;
+        const by = offsetY + r * cellSize + 2;
+        if (isPrizeVisualActive()) drawGemBlock(g, bx, by, cellSize - 4, color);
+        else drawBlock(g, bx, by, cellSize - 4, color, theme);
         g.alpha = alpha;
         container.addChild(g);
     }
@@ -357,10 +375,10 @@ function destroyInvalidOutline(container) {
 function fadeInvalidOutline(container) {
     const outline = container._invalidOutline;
     if (!outline || outline.destroyed) return;
-    const start = performance.now();
+    const start = animNow();
     const step = () => {
         if (container._invalidOutline !== outline || outline.destroyed) return;
-        const t = Math.min((performance.now() - start) / OUTLINE_FADE_MS, 1);
+        const t = Math.min((animNow() - start) / OUTLINE_FADE_MS, 1);
         outline.alpha = 1 - t;
         if (t < 1) requestAnimationFrame(step);
         else destroyInvalidOutline(container);
@@ -465,6 +483,21 @@ export function drawQueue() {
     }
 }
 
+// Сдвиг содержимого поля по вертикали в рядах. Используется призовой игрой:
+// заполненный массив «въезжает» сверху. В обычной игре всегда 0.
+let boardContentOffsetRows = 0;
+// По-рядный сдвиг (в рядах) — нужен, когда массив опускается после убранной
+// линии: двигаться должны только ряды выше убранной линии.
+let boardRowOffsets = null;
+
+export function setBoardContentOffset(rows) {
+    boardContentOffsetRows = rows || 0;
+}
+
+export function setBoardRowOffsets(offsets) {
+    boardRowOffsets = offsets && offsets.length ? offsets : null;
+}
+
 export function drawBoard() {
     boardLayer.removeChildren();
     const l = getLayout();
@@ -473,7 +506,7 @@ export function drawBoard() {
 
     const bg = new Graphics();
     bg.rect(l.boardX, l.boardY, l.boardPixelSize, l.boardPixelSize);
-    bg.fill(theme.boardBg);
+    bg.fill(isPrizeVisualActive() ? PRIZE_BOARD_BG : theme.boardBg);
     boardLayer.addChild(bg);
 
     const gridGfx = new Graphics();
@@ -485,20 +518,37 @@ export function drawBoard() {
         gridGfx.moveTo(l.boardX, y);
         gridGfx.lineTo(l.boardX + l.boardPixelSize, y);
     }
-    gridGfx.stroke({ width: 1, color: theme.gridColor });
+    gridGfx.stroke({ width: 1, color: isPrizeVisualActive() ? PRIZE_GRID_COLOR : theme.gridColor });
     boardLayer.addChild(gridGfx);
 
     let flickerPhase = 0;
     if (blockFlickerActive) {
-        flickerPhase = Math.floor(performance.now() / 200) % 2;
+        flickerPhase = Math.floor(animNow() / 200) % 2;
     }
 
     for (let r = 0; r < BOARD_SIZE; r++) {
         for (let c = 0; c < BOARD_SIZE; c++) {
             const val = grid[r][c];
             if (val === 0) continue;
-            const { x, y } = cellToPixel(c, r);
+            const { x, y: baseY } = cellToPixel(c, r);
+            const rowShift = boardRowOffsets ? (boardRowOffsets[r] || 0) : boardContentOffsetRows;
+            const y = baseY + rowShift * l.cellSize;
             const block = new Graphics();
+            const blockSize = l.cellSize - 4;
+
+            // Призовая игра: гранёные самоцветы и сундучки вместо обычных блоков.
+            if (isPrizeVisualActive()) {
+                if (val === CHEST_VALUE) {
+                    drawChestBlock(block, x + 2, y + 2, blockSize);
+                } else {
+                    let gemColor = getPrizeCellColor(val);
+                    const gf = getGrayFactor(r);
+                    if (gf > 0) gemColor = lerpColor(gemColor, 0x555555, gf);
+                    drawGemBlock(block, x + 2, y + 2, blockSize, gemColor);
+                }
+                boardLayer.addChild(block);
+                continue;
+            }
 
             let color = getCellColor(val);
 
@@ -512,7 +562,7 @@ export function drawBoard() {
                 color = lerpColor(color, 0x555555, grayFactor);
             }
 
-            drawBlock(block, x + 2, y + 2, l.cellSize - 4, color, theme);
+            drawBlock(block, x + 2, y + 2, blockSize, color, theme);
             boardLayer.addChild(block);
         }
     }
@@ -553,7 +603,7 @@ export function popPlacedShape(shape, col, row) {
     const own = new Set();
     for (const [dc, dr] of shape.cells) own.add(`${col + dc},${row + dr}`);
 
-    const now = performance.now();
+    const now = animNow();
 
     for (const [dc, dr] of shape.cells) {
         const c = col + dc;
@@ -573,7 +623,8 @@ export function popPlacedShape(shape, col, row) {
         if (!t.growX && !t.growY) continue;   // блок зажат со всех сторон
 
         const g = new Graphics();
-        drawBlock(g, BLOCK_INSET, BLOCK_INSET, size, getCellColor(val), theme);
+        if (isPrizeVisualActive()) drawGemBlock(g, BLOCK_INSET, BLOCK_INSET, size, getCellColor(val));
+        else drawBlock(g, BLOCK_INSET, BLOCK_INSET, size, getCellColor(val), theme);
         g.pivot.set(t.pivotX, t.pivotY);
 
         const { x, y } = cellToPixel(c, r);
@@ -587,7 +638,7 @@ export function popPlacedShape(shape, col, row) {
 
 function animatePops() {
     if (POPS.length === 0) return;
-    const now = performance.now();
+    const now = animNow();
 
     for (let i = POPS.length - 1; i >= 0; i--) {
         const p = POPS[i];

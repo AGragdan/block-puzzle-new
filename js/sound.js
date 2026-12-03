@@ -138,3 +138,33 @@ export function playHammer() {
 export function playGameOver() {
     playTone(350, 0.8, 0.3, 100);
 }
+
+// --- Призовая игра ---
+
+// Старт призовой игры: короткая праздничная «фанфара».
+export function playPrizeStart() {
+    playTone(523.25, 0.18, 0.22);
+    playTone(659.25, 0.18, 0.22);
+    playTone(783.99, 0.26, 0.24);
+    playNoise(0.12, 0.08, 2200);
+}
+
+// Появление сундучков / уничтожение сундучка: звонкое «дзынь».
+export function playPrizeChest() {
+    playTone(1200, 0.12, 0.18, 1800);
+}
+
+// Суперприз: восходящее арпеджио.
+export function playPrizeWin() {
+    playTone(523.25, 0.16, 0.24);
+    playTone(659.25, 0.16, 0.24);
+    playTone(783.99, 0.16, 0.24);
+    playTone(1046.5, 0.36, 0.26);
+    playNoise(0.2, 0.1, 2600);
+}
+
+// Приз не получен: короткий нисходящий мотив.
+export function playPrizeFail() {
+    playTone(440, 0.22, 0.22, 220);
+    playTone(220, 0.3, 0.2, 140);
+}

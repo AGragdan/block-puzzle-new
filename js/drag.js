@@ -3,12 +3,20 @@ import { app, queueLayer, drawHighlight, clearHighlight, getShapeColor, getCellC
 import { getLayout, pixelToCell, cellToPixel, BOARD_SIZE, QUEUE_SLOTS } from './layout.js';
 import { getAt, removeAt, getQueue, replaceWithHammer } from './pieces.js';
 import { getCell, setCell, findFullLines, clearLines, awardPoints, wouldClearLines, getHasHammer, setHasHammer, isGameStuck, clearArea3x3, getComboLines, isShapeLocked } from './core.js';
-import { blockDie, floatText, addTextToQueue, flashCells, screenShake, screenFlash, burstParticles, shockwave } from './effects.js';
+import { blockDie, floatText, addTextToQueue, flashCells, screenShake, screenFlash, burstParticles, shockwave, getTagIconTier } from './effects.js';
 import { fxRays, fxConfetti, fxVignette } from './fx.js';
 import { getCurrentTheme } from './theme.js';
 import { EFFECTS } from './settings_effects/index.js';
-import { isGameOverVisible, animateHammerToPanel, showNewRecord, isRecordVisible, isStartBonusVisible } from './ui.js';
+import { isGameOverVisible, animateHammerToPanel, showNewRecord, isRecordVisible, isStartBonusVisible, showScoreGain, isSuperPrizeVisible, showPrizeIntro, isPrizeIntroVisible } from './ui.js';
 import { playPlace, playLine, playCombo, playHammer } from './sound.js';
+import { animNow } from './anim_clock.js';
+import { isPrizeVisualActive } from './prize_visual.js';
+import { prizeBlockDie } from './prize_fx.js';
+import { CHEST_VALUE, PRIZE_MOVE_POINTS } from './prize_field.js';
+import {
+    isPrizeModeActive, isPrizeBusy, isPrizeTrigger, startPrizeGame,
+    onPrizePlacement, onPrizeHammer,
+} from './prize_mode.js';
 
 let ghost = null;
 let dragging = false;
@@ -56,6 +64,14 @@ function canPlace(shape, col, row) {
     return true;
 }
 
+// Уничтожение блока: в призовой игре — «подскок под 45° и падение с вращением»,
+// в обычной — прежний эффект.
+function killBlock(col, row, val) {
+    const color = getCellColor(val);
+    if (isPrizeVisualActive()) prizeBlockDie(col, row, color, val === CHEST_VALUE);
+    else blockDie(col, row, color);
+}
+
 function createGhost(shape, cellSize, color) {
     const g = new Graphics();
     if (shape.isHammer) {
@@ -96,7 +112,8 @@ function getQueueSlotTransform(index, shape) {
     const l = getLayout();
     const slotW = l.boardPixelSize / QUEUE_SLOTS;
     const cell = l.queueCellSize;
-    const centerX = l.boardX + slotW * index + slotW / 2;
+    const slot = getQueue().length === 1 ? 1 : index;
+    const centerX = l.boardX + slotW * slot + slotW / 2;
     const centerY = l.queueY + cell * 2;
     const scale = cell / l.cellSize;
     return { x: centerX, y: centerY, scale };
@@ -111,6 +128,11 @@ function getSlotIndex(x, y) {
     if (relX < 0 || relX > l.boardPixelSize) return -1;
     const index = Math.floor(relX / slotW);
     if (index < 0 || index >= QUEUE_SLOTS) return -1;
+
+    // В призовой игре в ленте одна фигура, нарисованная по центру,
+    // поэтому клик по любому слоту берёт её (в данных она лежит в слоте 0).
+    if (getQueue().length === 1) return 0;
+
     return index;
 }
 
@@ -202,7 +224,7 @@ function animateReturn(onDone) {
     // Стартуем с текущего видимого масштаба (он может быть «пульсирующим»)
     const startScale = ghost.scale.x || ghostScale;
     const target = getQueueSlotTransform(dragIndex, dragShape);
-    const startTime = performance.now();
+    const startTime = animNow();
     const { w, h } = getShapePixelSize(dragShape, l.cellSize);
     const endX = target.x - (w * target.scale) / 2;
     const endY = target.y - (h * target.scale) / 2;
@@ -210,7 +232,7 @@ function animateReturn(onDone) {
 
     const tick = () => {
         if (!returning) return;
-        const t = Math.min((performance.now() - startTime) / RETURN_DURATION, 1);
+        const t = Math.min((animNow() - startTime) / RETURN_DURATION, 1);
         const e = 1 - Math.pow(1 - t, 3);
         const s = startScale + (endScale - startScale) * e;
         ghostScale = s;
@@ -227,7 +249,7 @@ function animateReturn(onDone) {
 function startRise() {
     if (!ghost || !dragShape) return;
     rising = true;
-    riseStartTime = performance.now();
+    riseStartTime = animNow();
     riseStartX = ghost.x;
     riseStartY = ghost.y;
     riseStartScale = ghostScale;
@@ -238,7 +260,7 @@ function startRise() {
 
 function animateRise() {
     if (!rising || !ghost) return;
-    const t = Math.min((performance.now() - riseStartTime) / RISE_DURATION, 1);
+    const t = Math.min((animNow() - riseStartTime) / RISE_DURATION, 1);
     const e = 1 - Math.pow(1 - t, 3);
     ghost.x = riseStartX + (riseTargetX - riseStartX) * e;
     ghost.y = riseStartY + (riseTargetY - riseStartY) * e;
@@ -248,7 +270,7 @@ function animateRise() {
     ghost.scale.y = s;
     if (t >= 1) {
         rising = false;
-        pulseStart = performance.now();   // выезд закончен — включаем пульсацию
+        pulseStart = animNow();   // выезд закончен — включаем пульсацию
         updateHighlight();
     }
 }
@@ -262,7 +284,7 @@ function animateGhost() {
     // Медленное «дыхание»: стартуем с фазы 0, поэтому рост идёт плавно от 1.0
     let pulse = 1;
     if (pulseStart) {
-        const phase = ((performance.now() - pulseStart) / PULSE_PERIOD) * Math.PI * 2;
+        const phase = ((animNow() - pulseStart) / PULSE_PERIOD) * Math.PI * 2;
         pulse = 1 + PULSE_AMPLITUDE * Math.sin(phase);
     }
 
@@ -276,7 +298,8 @@ export function initDrag(onPlaced) {
     app.ticker.add(animateGhost);
 
     app.stage.on('pointerdown', (e) => {
-        if (isGameOverVisible() || isRecordVisible() || isStartBonusVisible()) return;
+        if (isGameOverVisible() || isRecordVisible() || isStartBonusVisible() || isSuperPrizeVisible() || isPrizeIntroVisible()) return;
+        if (isPrizeBusy()) return;   // массив ещё падает — ход недоступен
         if (dragging || returning) return;
 
         const queue = getQueue();
@@ -384,16 +407,22 @@ export function initDrag(onPlaced) {
             playHammer();
 
             const l = getLayout();
+            const chestCells = removed.filter(cell => cell.val === CHEST_VALUE);
             for (const cell of removed) {
-                blockDie(cell.col, cell.row, getCellColor(cell.val));
+                killBlock(cell.col, cell.row, cell.val);
             }
             screenShake(12, 400);
             screenFlash(0xffffff, 0.5, 400);
             burstParticles(l.boardX + l.boardPixelSize / 2, l.boardY + l.boardPixelSize / 2, 0xffaa00, 40, 20);
 
             setHasHammer(false);
-            // Молоток освободил область — возвращаемся к обычной выдаче
-            removeAt(dragIndex, true);
+            // Молоток освободил область — возвращаемся к обычной выдаче.
+            // Линию он не убирает, поэтому правило «новая фигура гарантированно
+            // встаёт» (js/pieces.js, removeAt(…, clearedLines)) не включаем.
+            removeAt(dragIndex, false, { incrementPrices: !isPrizeModeActive() });
+
+            // Призовая игра: сундучки от молотка и «оседание» массива
+            if (isPrizeModeActive()) onPrizeHammer(chestCells);
 
             queueLayer.removeChild(ghost);
             ghost.destroy();
@@ -449,6 +478,9 @@ export function initDrag(onPlaced) {
                 }
             }
 
+            const prizeMode = isPrizeModeActive();
+            const chestCells = colorsBefore.filter(cell => cell.val === CHEST_VALUE);
+
             let removedCount = 0;
             if (lineCount > 0) {
                 const removed = clearLines(rows, cols);
@@ -458,10 +490,14 @@ export function initDrag(onPlaced) {
             // Микроанимация установки: блоки слегка вспухают и возвращаются
             popPlacedShape(dragShape, col, row);
 
-            // Ценник фигуры: множитель обычных (не комбо) очков за установку
+            // Ценник фигуры умножает очки за установку в обычной игре.
+            // В призовой игре ценников нет: каждый ход даёт фиксированные 200 очков.
             const tagMultiplier = dragShape.priceTag || 1;
 
-            const result = awardPoints(placedCells, lineCount, removedCount, tagMultiplier);
+            const result = awardPoints(placedCells, lineCount, removedCount, tagMultiplier, {
+                noCombo: prizeMode,
+                fixedPoints: prizeMode ? PRIZE_MOVE_POINTS : undefined,
+            });
 
             if (lineCount > 0) {
                 playLine();
@@ -473,7 +509,7 @@ export function initDrag(onPlaced) {
             flashCells(result.scoredCells, getCurrentTheme().flashCells.color);
 
             for (const cell of colorsBefore) {
-                blockDie(cell.col, cell.row, getCellColor(cell.val));
+                killBlock(cell.col, cell.row, cell.val);
             }
 
             const l = getLayout();
@@ -494,17 +530,27 @@ export function initDrag(onPlaced) {
                 ? { char: '👍', tag: result.tagMultiplier }
                 : null;
 
-            for (const cell of result.scoredCells) {
-                const { x, y } = cellToPixel(cell.col, cell.row);
-                const cx = x + l.cellSize / 2;
-                const cy = y + l.cellSize / 2;
-                const delay = Math.random() * 250;
-                setTimeout(() => {
-                    floatText(cx, cy, `+${result.tagMultiplier}`, 0xffffff, 0.4, 0.2, tagIcon);
-                }, delay);
+            // Та же сумма маленькой меткой у счёта: игрок видит, что всплывшее
+            // число на поле прибавляется именно к счёту (появляется и «утекает»).
+            if (tagIcon) {
+                showScoreGain(result.gained, getTagIconTier(result.tagMultiplier));
             }
 
-            floatText(floatX, floatY, `+${result.gained}`, getCurrentTheme().floatColor);
+            // В призовой игре ценников у фигур нет — по-клеточные «+N» не рисуем.
+            if (!prizeMode) {
+                for (const cell of result.scoredCells) {
+                    const { x, y } = cellToPixel(cell.col, cell.row);
+                    const cx = x + l.cellSize / 2;
+                    const cy = y + l.cellSize / 2;
+                    const delay = Math.random() * 250;
+                    setTimeout(() => {
+                        floatText(cx, cy, `+${result.tagMultiplier}`, 0xffffff, 0.4, 0.2, tagIcon);
+                    }, delay);
+                }
+            }
+
+            // Сумма за ход: если у фигуры ценник с пальцем — рисуем и его
+            floatText(floatX, floatY, `+${result.gained}`, getCurrentTheme().floatColor, 0.85, 1, tagIcon);
 
             let textDelay = 400;
             if (result.comboActive) {
@@ -592,13 +638,25 @@ export function initDrag(onPlaced) {
                 }
             }
 
-            // Уведомление о новом рекорде
-            if (result.newRecord) {
-                showNewRecord();
-            }
+            // Призовой режим начинается, когда продолжать бонусную цепочку уже
+            // нечем и игрок делает обычный ход (без убранных линий).
+            const prizeTrigger = isPrizeTrigger(result.specialText, dragIndex, lineCount);
 
-            // Передаём, убрали ли линии: от этого зависит режим выдачи
-            removeAt(dragIndex, lineCount > 0);
+            // Передаём, убрали ли линии: от этого зависит режим выдачи.
+            // В призовой игре лента доливается после опускания массива — тогда
+            // гарантия «фигура встанет» считается по итоговому полю.
+            removeAt(dragIndex, lineCount > 0, {
+                deferRefill: prizeMode,
+                incrementPrices: !prizeMode,
+            });
+
+            if (prizeTrigger) {
+                // Призовой режим объявляется попапом; поле заполнится по кнопке ОК.
+                showPrizeIntro(() => startPrizeGame());
+            } else if (isPrizeModeActive()) {
+                // Призовая игра: сундучки, опускание массива на убранные линии
+                onPrizePlacement({ lineCount, chestCells, clearedRows: rows });
+            }
 
             queueLayer.removeChild(ghost);
             ghost.destroy();
@@ -606,6 +664,12 @@ export function initDrag(onPlaced) {
             dragIndex = -1;
             dragShape = null;
             onPlaced(result);
+
+            // Уведомление о новом рекорде — после того как ход применён целиком.
+            // showNewRecord() ставит все анимации хода на паузу до нажатия «ОК».
+            if (result.newRecord) {
+                showNewRecord();
+            }
         } else {
             animateReturn(() => {
                 queueLayer.removeChild(ghost);

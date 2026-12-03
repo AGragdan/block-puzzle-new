@@ -4,14 +4,16 @@ import { getLayout, cellToPixel } from './layout.js';
 import { getCurrentTheme } from './theme.js';
 import { fxBloom, fxRings, fxSparkles, updateFx } from './fx.js';
 import { TEXT_HOLD, TEXT_FADE_DEFAULT, getSpecialTextFadeDuration } from './text_timing.js';
+import { animNow, isAnimPaused } from './anim_clock.js';
 
 const dying = [];
 const floaters = []; // для +X (летят вверх)
+const pendingFloats = []; // +X, отложенные на время паузы анимаций
 const textQueue = []; // очередь для новых надписей
 const flashes = [];
 
 // ---- ТРЯСКА СЦЕНЫ ----
-let shakeTime = 0;
+let shakeEndTime = 0;      // время анимаций, когда тряска заканчивается (пауза её тоже «держит»)
 let shakeIntensity = 0;
 const shakeBase = { x: 0, y: 0 };
 let shakeInitialized = false;
@@ -22,7 +24,7 @@ export function screenShake(intensity, duration) {
         shakeBase.y = app.stage.y;
         shakeInitialized = true;
     }
-    shakeTime = duration;
+    shakeEndTime = animNow() + duration;
     shakeIntensity = Math.max(shakeIntensity, intensity);
 }
 
@@ -38,7 +40,7 @@ export function screenFlash(color, alpha, duration) {
 
     flashes.push({
         gfx: g,
-        startTime: performance.now(),
+        startTime: animNow(),
         life: duration,
     });
 
@@ -75,7 +77,7 @@ let blockFlickerEndTime = 0;
 export function startBlockFlicker(duration) {
     blockFlickerActive = true;
     blockFlickerJustEnded = false;
-    blockFlickerEndTime = performance.now() + duration;
+    blockFlickerEndTime = animNow() + duration;
 }
 
 export function resetBlockFlickerEnded() {
@@ -83,7 +85,7 @@ export function resetBlockFlickerEnded() {
 }
 
 export function updateExtras() {
-    const now = performance.now();
+    const now = animNow();
     if (blockFlickerActive && now > blockFlickerEndTime) {
         blockFlickerActive = false;
         blockFlickerJustEnded = true;
@@ -102,7 +104,7 @@ export function triggerBgFlicker(color, times, duration) {
         color,
         times,
         duration,
-        startTime: performance.now(),
+        startTime: animNow(),
     };
 }
 
@@ -111,7 +113,7 @@ export function triggerBgFade(color, duration) {
         type: 'fade',
         color,
         duration,
-        startTime: performance.now(),
+        startTime: animNow(),
     };
 }
 
@@ -125,7 +127,7 @@ export function updateBackgroundEffect() {
         return false;
     }
 
-    const now = performance.now();
+    const now = animNow();
     const elapsed = now - bgEffect.startTime;
 
     if (bgEffect.type === 'flicker') {
@@ -187,7 +189,7 @@ let grayWaveDuration = 2000;
 
 export function startGrayWave() {
     grayWaveActive = true;
-    grayWaveStartTime = performance.now();
+    grayWaveStartTime = animNow();
 }
 
 export function isGrayWaveActive() {
@@ -196,7 +198,7 @@ export function isGrayWaveActive() {
 
 export function getGrayFactor(row) {
     if (!grayWaveActive) return 0;
-    const elapsed = performance.now() - grayWaveStartTime;
+    const elapsed = animNow() - grayWaveStartTime;
     const t = elapsed / grayWaveDuration;
     
     const rowThreshold = row / 8; 
@@ -210,7 +212,7 @@ export function getGrayFactor(row) {
 
 export function updateGrayWave() {
     if (!grayWaveActive) return;
-    const elapsed = performance.now() - grayWaveStartTime;
+    const elapsed = animNow() - grayWaveStartTime;
     if (elapsed >= grayWaveDuration) {
         grayWaveActive = false;
     }
@@ -227,7 +229,7 @@ export function blockDie(col, row, color) {
     g.x = x + l.cellSize / 2;
     g.y = y + l.cellSize / 2;
     effectsLayer.addChild(g);
-    const startTime = performance.now();
+    const startTime = animNow();
     const life = 350;
     dying.push({ gfx: g, startTime, life, rotationDir: Math.random() < 0.5 ? -1 : 1 });
 }
@@ -240,7 +242,7 @@ export function flashCells(cells, color = 0xffffff) {
         g.roundRect(x + 2, y + 2, l.cellSize - 4, l.cellSize - 4, 6);
         g.fill({ color, alpha: 0.8 });
         effectsLayer.addChild(g);
-        const startTime = performance.now();
+        const startTime = animNow();
         const life = 400;
         dying.push({ gfx: g, startTime, life, rotationDir: 0, isFlash: true });
     }
@@ -370,8 +372,9 @@ function getSolidIcon(char, size, color) {
 }
 
 // Спрайт сплошного значка, отзеркаленный по горизонтали
-// (пальцы смотрят на число, большой палец остаётся вверх)
-function makeIconSprite(char, size, color) {
+// (пальцы смотрят на число, большой палец остаётся вверх).
+// Экспортируется: такую же иконку рисует метка «+N 👍» у счёта (js/ui.js).
+export function makeIconSprite(char, size, color) {
     const item = getSolidIcon(char, size, color);
     const sprite = new Sprite(item.texture);
     sprite.anchor.set(0.5);
@@ -395,17 +398,28 @@ function disposeFloater(node) {
 }
 
 // +X (летит вверх от фигуры)
-// icon — необязательный значок справа от числа (например '👍'), обычной ориентацией
+// icon — необязательный значок справа от числа (например '👍'), обычной ориентацией.
+// Если значок задан, число красится в цвет значка (заливка тира ценника),
+// чтобы «+N 👍» читалось как одно целое.
 export function floatText(x, y, text, color = 0xffffff, sizeScale = 0.85, riseScale = 1, icon = null) {
+    // На паузе (например, открыт попап «Новый рекорд») не создаём «застывшие»
+    // числа: отложим их, чтобы игрок увидел полную анимацию после продолжения.
+    if (isAnimPaused()) {
+        pendingFloats.push({ x, y, text, color, sizeScale, riseScale, icon });
+        return;
+    }
+
     const l = getLayout();
     const fontSize = l.cellSize * sizeScale;
+
+    const iconTier = icon ? getTagIconTier(icon.tag) : null;
 
     const t = new Text({
         text,
         style: {
             fontFamily: 'Pacifico',
             fontSize,
-            fill: color,
+            fill: iconTier ? iconTier.fill : color,
             dropShadow: {
                 color: 0x000000,
                 alpha: 0.6,
@@ -421,7 +435,7 @@ export function floatText(x, y, text, color = 0xffffff, sizeScale = 0.85, riseSc
 
     if (icon) {
         const char = icon.char || icon;
-        const tier = getTagIconTier(icon.tag);
+        const tier = iconTier;
 
         const iconSize = fontSize * 0.9;
         const gap = fontSize * 0.14;
@@ -461,7 +475,7 @@ export function floatText(x, y, text, color = 0xffffff, sizeScale = 0.85, riseSc
     node.scale.set(0.6);
     floatLayer.addChild(node);
 
-    const startTime = performance.now();
+    const startTime = animNow();
     const life = 1000;
 
     const topLimit = l.boardY - l.cellSize * 0.5;
@@ -538,7 +552,7 @@ export function addTextToQueue(text, color, type, delay, extra = {}) {
         offsetY = (dy / dist) * l.cellSize * 1.5;
     }
     
-    const startTime = performance.now() + delay;
+    const startTime = animNow() + delay;
     
     textQueue.push({
         text,
@@ -556,7 +570,7 @@ export function addTextToQueue(text, color, type, delay, extra = {}) {
 
 // Обновление очереди текстов
 function updateTextQueue() {
-    const now = performance.now();
+    const now = animNow();
     
     for (let i = textQueue.length - 1; i >= 0; i--) {
         const item = textQueue[i];
@@ -671,7 +685,7 @@ function updateTextQueue() {
 
 // ---------- ОБНОВЛЕНИЕ ЭФФЕКТОВ ----------
 function updateDying() {
-    const now = performance.now();
+    const now = animNow();
     for (let i = dying.length - 1; i >= 0; i--) {
         const d = dying[i];
         const t = (now - d.startTime) / d.life;
@@ -695,7 +709,15 @@ function updateDying() {
 }
 
 function updateFloaters() {
-    const now = performance.now();
+    // Отложенные на время паузы числа запускаем сразу после продолжения
+    if (pendingFloats.length && !isAnimPaused()) {
+        const list = pendingFloats.splice(0);
+        for (const p of list) {
+            floatText(p.x, p.y, p.text, p.color, p.sizeScale, p.riseScale, p.icon);
+        }
+    }
+
+    const now = animNow();
     for (let i = floaters.length - 1; i >= 0; i--) {
         const f = floaters[i];
         const t = (now - f.startTime) / f.life;
@@ -721,22 +743,21 @@ function updateFloaters() {
 }
 
 function updateShake() {
-    if (!shakeInitialized) return;
-    if (shakeTime > 0) {
-        shakeTime -= app.ticker.deltaMS;
-        if (shakeTime > 0) {
-            app.stage.x = shakeBase.x + (Math.random() - 0.5) * shakeIntensity;
-            app.stage.y = shakeBase.y + (Math.random() - 0.5) * shakeIntensity;
-        } else {
-            app.stage.x = shakeBase.x;
-            app.stage.y = shakeBase.y;
-            shakeIntensity = 0;
-        }
+    if (!shakeInitialized || shakeEndTime === 0) return;
+    if (isAnimPaused()) return;               // на паузе сцена стоит ровно
+    if (animNow() < shakeEndTime) {
+        app.stage.x = shakeBase.x + (Math.random() - 0.5) * shakeIntensity;
+        app.stage.y = shakeBase.y + (Math.random() - 0.5) * shakeIntensity;
+    } else {
+        app.stage.x = shakeBase.x;
+        app.stage.y = shakeBase.y;
+        shakeIntensity = 0;
+        shakeEndTime = 0;
     }
 }
 
 function updateFlashes() {
-    const now = performance.now();
+    const now = animNow();
     for (let i = flashes.length - 1; i >= 0; i--) {
         const f = flashes[i];
         const t = (now - f.startTime) / f.life;
