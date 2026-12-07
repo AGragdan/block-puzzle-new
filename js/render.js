@@ -4,9 +4,17 @@ import { getGrid, getHasHammer, isShapeLocked } from './core.js';
 import { getQueue, PRICE_TAG_MAX } from './pieces.js';
 import { getCurrentTheme } from './theme.js';
 import {
-    isPrizeVisualActive, getPrizeCellColor, drawGemBlock, drawChestBlock,
+    isPrizeVisualActive, getPrizeCellColor, drawGemBlock, drawStarBlock,
     PRIZE_BOARD_BG, PRIZE_GRID_COLOR, PRIZE_BG_GRADIENT, PRIZE_PALETTE,
 } from './prize_visual.js';
+import {
+    isFloraVisualActive, getFloraCellColor, getFloraPalette, drawFloraBlock, drawFloraLandscape,
+    FLORA_BOARD_BG, FLORA_GRID_COLOR,
+} from './prize_flora_visual.js';
+import {
+    isVolcanoVisualActive, getVolcanoCellColor, getVolcanoPalette, makeVolcanoSprite, drawVolcanoLandscape,
+    VOLCANO_BOARD_BG, VOLCANO_GRID_COLOR,
+} from './prize_volcano_visual.js';
 import { CHEST_VALUE } from './prize_field.js';
 import { animNow, isAnimPaused } from './anim_clock.js';
 import { blockFlickerActive, bgOverrideColor, bgOverrideAlpha, getGrayFactor } from './effects.js';
@@ -15,6 +23,7 @@ export const app = new Application();
 export const bgLayer = new Container();
 export const boardLayer = new Container();
 export const highlightLayer = new Container();
+export const waveLayer = new Container();
 export const effectsLayer = new Container();
 export const floatLayer = new Container();
 export const queueLayer = new Container();
@@ -34,11 +43,13 @@ export async function initRender() {
     app.stage.addChild(bgLayer);
     app.stage.addChild(boardLayer);
     app.stage.addChild(highlightLayer);
+    app.stage.addChild(waveLayer);
     app.stage.addChild(effectsLayer);
     app.stage.addChild(floatLayer);
     app.stage.addChild(queueLayer);
     app.ticker.add(animateQueue);
-    app.ticker.add(animatePops);
+    app.ticker.add(animatePlaceFx);
+    app.ticker.add(updateLineWave);
 }
 
 export function onResize(callback) {
@@ -53,6 +64,22 @@ export function drawBackground() {
         const g = new Graphics();
         g.rect(0, 0, app.screen.width, app.screen.height);
         g.fill({ color: bgOverrideColor, alpha: bgOverrideAlpha });
+        bgLayer.addChild(g);
+        return;
+    }
+
+    // Цветочная призовая игра: пейзаж-луг вместо градиента.
+    if (isFloraVisualActive()) {
+        const g = new Graphics();
+        drawFloraLandscape(g, app.screen.width, app.screen.height);
+        bgLayer.addChild(g);
+        return;
+    }
+
+    // Вулканическая призовая игра: пейзаж с вулканом.
+    if (isVolcanoVisualActive()) {
+        const g = new Graphics();
+        drawVolcanoLandscape(g, app.screen.width, app.screen.height);
         bgLayer.addChild(g);
         return;
     }
@@ -81,11 +108,15 @@ export function drawBackground() {
 
 export function getShapeColor(shape) {
     if (shape.isHammer) return 0xffaa00;
-    const palette = isPrizeVisualActive() ? getPrizePalette() : getCurrentTheme().palette;
+    const palette = isVolcanoVisualActive() ? getVolcanoPalette()
+        : (isFloraVisualActive() ? getFloraPalette()
+            : (isPrizeVisualActive() ? getPrizePalette() : getCurrentTheme().palette));
     return palette[shape.colorIndex % palette.length] || palette[0];
 }
 
 export function getCellColor(val) {
+    if (isVolcanoVisualActive()) return getVolcanoCellColor(val);
+    if (isFloraVisualActive()) return getFloraCellColor(val);
     const palette = isPrizeVisualActive() ? getPrizePalette() : getCurrentTheme().palette;
     return palette[(val - 1) % palette.length] || palette[0];
 }
@@ -235,10 +266,19 @@ function renderShapeInContainer(container, shape, cellSize, color, alpha) {
     const offsetY = -((maxR + 1) * cellSize) / 2;
 
     for (const [c, r] of shape.cells) {
-        const g = new Graphics();
         const bx = offsetX + c * cellSize + 2;
         const by = offsetY + r * cellSize + 2;
-        if (isPrizeVisualActive()) drawGemBlock(g, bx, by, cellSize - 4, color);
+        if (isVolcanoVisualActive()) {
+            const spr = makeVolcanoSprite(cellSize - 4, c * 8 + r + 1, 0, (shape.colorIndex | 0) + 1);
+            spr.alpha = alpha;
+            spr.x = bx + (cellSize - 4) / 2;
+            spr.y = by + (cellSize - 4) / 2;
+            container.addChild(spr);
+            continue;
+        }
+        const g = new Graphics();
+        if (isFloraVisualActive()) drawFloraBlock(g, bx, by, cellSize - 4, color);
+        else if (isPrizeVisualActive()) drawGemBlock(g, bx, by, cellSize - 4, color);
         else drawBlock(g, bx, by, cellSize - 4, color, theme);
         g.alpha = alpha;
         container.addChild(g);
@@ -498,6 +538,18 @@ export function setBoardRowOffsets(offsets) {
     boardRowOffsets = offsets && offsets.length ? offsets : null;
 }
 
+// Горизонтальные сдвиги (цветочная игра): содержимое «едет» справа налево.
+let boardContentOffsetCols = 0;
+let boardColOffsets = null;
+
+export function setBoardContentOffsetCols(cols) {
+    boardContentOffsetCols = cols || 0;
+}
+
+export function setBoardColOffsets(offsets) {
+    boardColOffsets = offsets && offsets.length ? offsets : null;
+}
+
 export function drawBoard() {
     boardLayer.removeChildren();
     const l = getLayout();
@@ -506,7 +558,9 @@ export function drawBoard() {
 
     const bg = new Graphics();
     bg.rect(l.boardX, l.boardY, l.boardPixelSize, l.boardPixelSize);
-    bg.fill(isPrizeVisualActive() ? PRIZE_BOARD_BG : theme.boardBg);
+    bg.fill(isVolcanoVisualActive() ? VOLCANO_BOARD_BG
+        : (isFloraVisualActive() ? FLORA_BOARD_BG
+            : (isPrizeVisualActive() ? PRIZE_BOARD_BG : theme.boardBg)));
     boardLayer.addChild(bg);
 
     const gridGfx = new Graphics();
@@ -518,7 +572,9 @@ export function drawBoard() {
         gridGfx.moveTo(l.boardX, y);
         gridGfx.lineTo(l.boardX + l.boardPixelSize, y);
     }
-    gridGfx.stroke({ width: 1, color: isPrizeVisualActive() ? PRIZE_GRID_COLOR : theme.gridColor });
+    gridGfx.stroke({ width: 1, color: isVolcanoVisualActive() ? VOLCANO_GRID_COLOR
+        : (isFloraVisualActive() ? FLORA_GRID_COLOR
+            : (isPrizeVisualActive() ? PRIZE_GRID_COLOR : theme.gridColor)) });
     boardLayer.addChild(gridGfx);
 
     let flickerPhase = 0;
@@ -530,16 +586,49 @@ export function drawBoard() {
         for (let c = 0; c < BOARD_SIZE; c++) {
             const val = grid[r][c];
             if (val === 0) continue;
-            const { x, y: baseY } = cellToPixel(c, r);
+            // Клетка скрыта на время анимации установки (сжатие→рост): её
+            // рисует накладка из animatePlaceFx, а не обычное поле.
+            if (suppressedCells.has(`${c},${r}`)) continue;
+            const { x: baseX, y: baseY } = cellToPixel(c, r);
             const rowShift = boardRowOffsets ? (boardRowOffsets[r] || 0) : boardContentOffsetRows;
+            const colShift = boardColOffsets ? (boardColOffsets[c] || 0) : boardContentOffsetCols;
+            const x = baseX + colShift * l.cellSize;
             const y = baseY + rowShift * l.cellSize;
             const block = new Graphics();
             const blockSize = l.cellSize - 4;
 
-            // Призовая игра: гранёные самоцветы и сундучки вместо обычных блоков.
+            // Вулканическая призовая игра: спецблоки-звёзды + блоки с текстурой лавы.
+            if (isVolcanoVisualActive()) {
+                if (val === CHEST_VALUE) {
+                    drawStarBlock(block, x + 2, y + 2, blockSize);
+                    boardLayer.addChild(block);
+                } else {
+                    const spr = makeVolcanoSprite(blockSize, r * 8 + c + 1, getGrayFactor(r), val);
+                    spr.x = x + 2 + blockSize / 2;
+                    spr.y = y + 2 + blockSize / 2;
+                    boardLayer.addChild(spr);
+                }
+                continue;
+            }
+
+            // Цветочная призовая игра: цветы и звёздочки.
+            if (isFloraVisualActive()) {
+                if (val === CHEST_VALUE) {
+                    drawStarBlock(block, x + 2, y + 2, blockSize);
+                } else {
+                    let flowerColor = getFloraCellColor(val);
+                    const gf = getGrayFactor(r);
+                    if (gf > 0) flowerColor = lerpColor(flowerColor, 0x555555, gf);
+                    drawFloraBlock(block, x + 2, y + 2, blockSize, flowerColor);
+                }
+                boardLayer.addChild(block);
+                continue;
+            }
+
+            // Призовая игра: гранёные самоцветы и звёздочки вместо обычных блоков.
             if (isPrizeVisualActive()) {
                 if (val === CHEST_VALUE) {
-                    drawChestBlock(block, x + 2, y + 2, blockSize);
+                    drawStarBlock(block, x + 2, y + 2, blockSize);
                 } else {
                     let gemColor = getPrizeCellColor(val);
                     const gf = getGrayFactor(r);
@@ -568,109 +657,203 @@ export function drawBoard() {
     }
 }
 
-// ---------------- МИКРОАНИМАЦИЯ УСТАНОВКИ ----------------
-// Блоки только что поставленной фигуры на 150 мс «вспухают» на 5% и возвращаются.
-// Тайминг и амплитуда — как в казуальных референсах: быстрая атака (~50 мс),
-// мягкий возврат (~100 мс). Глазом почти не читается, но оживляет ход.
-const POPS = [];
-const POP_DURATION = 150;    // мс
-const POP_PEAK_AT = 0.35;    // доля времени до максимального размера
-const POP_SCALE = 0.05;      // +5% к размеру блока
-const BLOCK_INSET = 2;       // тот же отступ, что в drawBlock
+// ---------------- АНИМАЦИЯ УСТАНОВКИ: СЖАТИЕ → РОСТ ----------------
+// При отпускании фигуры её блоки «вжимаются» в поле: значительно уменьшаются,
+// а затем возвращаются к обычному размеру. Весь процесс занимает полсекунды.
+// Пока идёт анимация, клетки поставленной фигуры не рисуются обычным полем
+// (suppressedCells) — иначе уменьшающийся блок «просвечивал» бы сквозь накладку.
+const PLACE_FX_DURATION = 500;     // мс — сжатие + рост (полсекунды)
+const PLACE_FX_MIN_SCALE = 0.65;   // до какого размера сжимаются блоки (65%)
+const PLACE_FX_SHRINK_AT = 0.35;   // доля времени на сжатие (остальное — рост)
+const PLACE_FX_INSET = 2;          // тот же отступ, что у блоков на поле
 
-// Куда «расти» блоку: только в сторону внешних граней фигуры, чтобы соседние
-// блоки не наезжали друг на друга. Возвращает точку-опору (локальные координаты)
-// и разрешённые оси роста.
-function popTransform(hasLeft, hasRight, hasTop, hasBottom, size) {
-    const growX = !(hasLeft && hasRight);
-    const growY = !(hasTop && hasBottom);
-    return {
-        growX,
-        growY,
-        pivotX: hasLeft ? BLOCK_INSET : (hasRight ? BLOCK_INSET + size : BLOCK_INSET + size / 2),
-        pivotY: hasTop ? BLOCK_INSET : (hasBottom ? BLOCK_INSET + size : BLOCK_INSET + size / 2),
-    };
+const PLACE_FX = [];               // активные анимации установки
+const suppressedCells = new Set(); // клетки, скрытые обычной отрисовкой поля
+
+function easeOutQuad(u) { return 1 - (1 - u) * (1 - u); }
+function easeInOutQuad(u) { return u < 0.5 ? 2 * u * u : 1 - Math.pow(-2 * u + 2, 2) / 2; }
+
+// Полный сброс анимаций установки (например, при рестарте игры).
+export function resetPlaceFx() {
+    for (const fx of PLACE_FX) {
+        for (const cell of fx.cells) {
+            if (cell.gfx.parent) cell.gfx.parent.removeChild(cell.gfx);
+            if (!cell.gfx.destroyed) cell.gfx.destroy();
+        }
+    }
+    PLACE_FX.length = 0;
+    suppressedCells.clear();
 }
 
-export function popPlacedShape(shape, col, row) {
+export function shrinkGrowPlacedShape(shape, col, row) {
     if (!shape || shape.isHammer) return;
+    // В призовых режимах своя механика и анимации массива — установку не трогаем.
+    if (isPrizeVisualActive() || isFloraVisualActive() || isVolcanoVisualActive()) return;
 
     const l = getLayout();
     const theme = getCurrentTheme();
     const grid = getGrid();
-    const size = l.cellSize - BLOCK_INSET * 2;
-
-    const own = new Set();
-    for (const [dc, dr] of shape.cells) own.add(`${col + dc},${row + dr}`);
-
+    const size = l.cellSize - PLACE_FX_INSET * 2;
     const now = animNow();
 
+    const cells = [];
     for (const [dc, dr] of shape.cells) {
         const c = col + dc;
         const r = row + dr;
         if (c < 0 || c >= BOARD_SIZE || r < 0 || r >= BOARD_SIZE) continue;
 
         const val = grid[r][c];
-        if (val === 0) continue;   // блок уже убран (сгорел в линии)
-
-        const t = popTransform(
-            own.has(`${c - 1},${r}`),
-            own.has(`${c + 1},${r}`),
-            own.has(`${c},${r - 1}`),
-            own.has(`${c},${r + 1}`),
-            size
-        );
-        if (!t.growX && !t.growY) continue;   // блок зажат со всех сторон
-
-        const g = new Graphics();
-        if (isPrizeVisualActive()) drawGemBlock(g, BLOCK_INSET, BLOCK_INSET, size, getCellColor(val));
-        else drawBlock(g, BLOCK_INSET, BLOCK_INSET, size, getCellColor(val), theme);
-        g.pivot.set(t.pivotX, t.pivotY);
+        if (val === 0) continue;   // блок сгорел в линии — рисовать нечего
 
         const { x, y } = cellToPixel(c, r);
-        g.x = x + t.pivotX;
-        g.y = y + t.pivotY;
-
+        const g = new Graphics();
+        drawBlock(g, PLACE_FX_INSET, PLACE_FX_INSET, size, getCellColor(val), theme);
+        // Пивот в центре клетки: блок сжимается и растёт «на месте».
+        g.pivot.set(l.cellSize / 2, l.cellSize / 2);
+        g.x = x + l.cellSize / 2;
+        g.y = y + l.cellSize / 2;
+        g.scale.set(1);
         effectsLayer.addChild(g);
-        POPS.push({ gfx: g, startTime: now, growX: t.growX, growY: t.growY });
+
+        const key = `${c},${r}`;
+        suppressedCells.add(key);
+        cells.push({ gfx: g, key });
     }
+
+    if (cells.length === 0) return;
+    PLACE_FX.push({ cells, startTime: now });
 }
 
-function animatePops() {
-    if (POPS.length === 0) return;
+function animatePlaceFx() {
+    if (PLACE_FX.length === 0) return;
     const now = animNow();
 
-    for (let i = POPS.length - 1; i >= 0; i--) {
-        const p = POPS[i];
-        const t = (now - p.startTime) / POP_DURATION;
+    for (let i = PLACE_FX.length - 1; i >= 0; i--) {
+        const fx = PLACE_FX[i];
+        const t = (now - fx.startTime) / PLACE_FX_DURATION;
 
         if (t >= 1) {
-            effectsLayer.removeChild(p.gfx);
-            p.gfx.destroy();
-            POPS.splice(i, 1);
+            // Анимация закончена: убираем накладки и возвращаем клетки обычному
+            // полю, затем перерисовываем доску (блоки снова видны в полный размер).
+            for (const cell of fx.cells) {
+                if (cell.gfx.parent) cell.gfx.parent.removeChild(cell.gfx);
+                if (!cell.gfx.destroyed) cell.gfx.destroy();
+                suppressedCells.delete(cell.key);
+            }
+            drawBoard();
+            PLACE_FX.splice(i, 1);
             continue;
         }
 
         let s;
-        if (t < POP_PEAK_AT) {
-            const u = t / POP_PEAK_AT;
-            s = 1 + POP_SCALE * (1 - (1 - u) * (1 - u));   // быстрый рост с замедлением
+        if (t < PLACE_FX_SHRINK_AT) {
+            const u = t / PLACE_FX_SHRINK_AT;
+            s = 1 - (1 - PLACE_FX_MIN_SCALE) * easeInOutQuad(u);          // быстрое сжатие
         } else {
-            const u = (t - POP_PEAK_AT) / (1 - POP_PEAK_AT);
-            s = 1 + POP_SCALE * (1 - u) * (1 - u);          // мягкий возврат
+            const u = (t - PLACE_FX_SHRINK_AT) / (1 - PLACE_FX_SHRINK_AT);
+            s = PLACE_FX_MIN_SCALE + (1 - PLACE_FX_MIN_SCALE) * easeOutQuad(u); // мягкий рост
         }
+        for (const cell of fx.cells) cell.gfx.scale.set(s);
+    }
+}
 
-        p.gfx.scale.set(p.growX ? s : 1, p.growY ? s : 1);
+// ---------------- ПОДСВЕТКА КЛЕТОК И «ИГРАЮЩАЯ» ЛИНИЯ ----------------
+// Тонкая СИНЯЯ обводка внутри подсвеченных пустых клеток (по мотивам обводки
+// самих блоков, но не белой, а синей) — чтобы место установки читалось чётче.
+const HIGHLIGHT_OUTLINE_COLOR = 0x3E5568;
+
+function strokeCellOutline(gfx, x, y, cellSize, color, radius) {
+    const inset = Math.max(2, cellSize * 0.06);
+    const width = Math.max(1, cellSize * 0.035);
+    gfx.roundRect(x + 2 + inset, y + 2 + inset,
+        cellSize - 4 - inset * 2, cellSize - 4 - inset * 2,
+        Math.max(2, radius - inset * 0.5));
+    gfx.stroke({ color, width, alpha: 0.6 });
+}
+
+// «Играющая» линия: по очищаемым линиям бежит волна светлых бликов, высвечивая
+// внутреннюю часть каждого блока (внутри обводки). Направление — от того края
+// поля, к которому ближе поставленные блоки: для горизонтальной линии это
+// левый/правый край, для вертикальной — верх/низ.
+const WAVE_PERIOD = 1300;       // мс — полный пробег волны по линии
+const WAVE_SIGMA = 0.16;        // ширина светового «фронта» (доля длины линии)
+const WAVE_MAX_ALPHA = 0.62;    // яркость блика внутри блока
+const WAVE_INSET = 4;           // блик рисуется внутри обводки блока
+
+const lineWave = { active: false, signature: '', startTime: 0, glints: [] };
+
+function clearLineWave() {
+    for (const gl of lineWave.glints) {
+        if (gl.gfx.parent) gl.gfx.parent.removeChild(gl.gfx);
+        if (!gl.gfx.destroyed) gl.gfx.destroy();
+    }
+    lineWave.glints.length = 0;
+    lineWave.active = false;
+    lineWave.signature = '';
+}
+
+function buildWaveGlint(x, y, cellSize) {
+    const g = new Graphics();
+    g.roundRect(x + WAVE_INSET, y + WAVE_INSET,
+        cellSize - WAVE_INSET * 2, cellSize - WAVE_INSET * 2, 5);
+    g.fill({ color: 0xffffff, alpha: 1 });
+    g.alpha = 0;
+    waveLayer.addChild(g);
+    return g;
+}
+
+// Направление волны зависит от положения поставленной фигуры (её центроида):
+// ближе к левому краю — волна идёт слева направо (и наоборот); аналогично верх/низ.
+function setLineWave(rows, cols, centroidCol, centroidRow) {
+    const l = getLayout();
+    const nearLeft = centroidCol <= (BOARD_SIZE - 1) / 2;
+    const nearTop = centroidRow <= (BOARD_SIZE - 1) / 2;
+    const sig = `${rows.join(',')}|${cols.join(',')}|${nearLeft ? 'L' : 'R'}|${nearTop ? 'T' : 'B'}`;
+
+    if (lineWave.active && lineWave.signature === sig) return;   // тот же набор — волна продолжается
+
+    clearLineWave();
+    const cell = l.cellSize;
+    const span = BOARD_SIZE - 1;
+
+    for (const r of rows) {
+        for (let c = 0; c < BOARD_SIZE; c++) {
+            const { x, y } = cellToPixel(c, r);
+            const u = nearLeft ? c / span : (span - c) / span;
+            lineWave.glints.push({ gfx: buildWaveGlint(x, y, cell), u });
+        }
+    }
+    for (const c of cols) {
+        for (let r = 0; r < BOARD_SIZE; r++) {
+            const { x, y } = cellToPixel(c, r);
+            const u = nearTop ? r / span : (span - r) / span;
+            lineWave.glints.push({ gfx: buildWaveGlint(x, y, cell), u });
+        }
+    }
+
+    lineWave.active = lineWave.glints.length > 0;
+    lineWave.signature = sig;
+    lineWave.startTime = animNow();
+}
+
+function updateLineWave() {
+    if (!lineWave.active || lineWave.glints.length === 0) return;
+    const phase = ((animNow() - lineWave.startTime) / WAVE_PERIOD) % 1;
+    const denom = WAVE_SIGMA * WAVE_SIGMA;
+    for (const gl of lineWave.glints) {
+        const d = gl.u - phase;
+        gl.gfx.alpha = Math.exp(-(d * d) / denom) * WAVE_MAX_ALPHA;
     }
 }
 
 export function drawHighlight(shape, col, row, mode, lines) {
     highlightLayer.removeChildren();
-    if (!shape) return;
+    if (!shape) { clearLineWave(); return; }
     const l = getLayout();
     const theme = getCurrentTheme();
 
     if (shape.isHammer) {
+        clearLineWave();
         for (let r = -1; r <= 1; r++) {
             for (let c = -1; c <= 1; c++) {
                 const cc = col + c;
@@ -691,11 +874,14 @@ export function drawHighlight(shape, col, row, mode, lines) {
     else if (mode === 'valid') hl = theme.highlight.valid;
     else hl = theme.highlight.invalid;
 
+    // Клетки самой фигуры — это и есть пустые клетки, доступные для установки.
+    const shapeRects = [];
     for (const [dc, dr] of shape.cells) {
         const c = col + dc;
         const r = row + dr;
         if (c < 0 || c >= BOARD_SIZE || r < 0 || r >= BOARD_SIZE) continue;
         const { x, y } = cellToPixel(c, r);
+        shapeRects.push({ x, y });
         const g = new Graphics();
         g.roundRect(x + 2, y + 2, l.cellSize - 4, l.cellSize - 4, 6);
         g.fill({ color: hl.blockColor || hl.color, alpha: hl.blockAlpha || hl.alpha });
@@ -723,8 +909,28 @@ export function drawHighlight(shape, col, row, mode, lines) {
             }
         }
     }
+
+    // Тонкая синяя обводка на пустых клетках установки (обычная подсветка и линия).
+    if (mode === 'valid' || mode === 'line') {
+        for (const rect of shapeRects) {
+            const g = new Graphics();
+            strokeCellOutline(g, rect.x, rect.y, l.cellSize, HIGHLIGHT_OUTLINE_COLOR, 6);
+            highlightLayer.addChild(g);
+        }
+    }
+
+    // «Играющая» линия — только когда установка уберёт линию(и).
+    if (mode === 'line' && lines && (lines.rows.length || lines.cols.length)) {
+        let sumC = 0, sumR = 0;
+        for (const [dc, dr] of shape.cells) { sumC += col + dc; sumR += row + dr; }
+        const n = shape.cells.length || 1;
+        setLineWave(lines.rows, lines.cols, sumC / n, sumR / n);
+    } else {
+        clearLineWave();
+    }
 }
 
 export function clearHighlight() {
     highlightLayer.removeChildren();
+    clearLineWave();
 }

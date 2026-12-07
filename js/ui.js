@@ -16,6 +16,8 @@ import {
 } from './score_gain.js';
 import { animNow, isAnimPaused, pauseAnimations, resumeAnimations } from './anim_clock.js';
 import { isPrizeVisualActive } from './prize_visual.js';
+import { isFloraVisualActive } from './prize_flora_visual.js';
+import { isVolcanoVisualActive } from './prize_volcano_visual.js';
 
 export const uiLayer = new Container();
 
@@ -114,6 +116,50 @@ function luminance(color) {
 }
 
 function buildHudPalette() {
+    // Вулканическая призовая игра: тёмно-багровая панель с огненной отделкой.
+    if (isVolcanoVisualActive()) {
+        return {
+            top: 0x5A1206,
+            bottom: 0x2A0603,
+            rim: 0xFF7A00,
+            inner: 0xFFB000,
+            gold: 0xFFB000,
+            text: 0xFFFFFF,
+            textSoft: 0xFFD9A0,
+            glow: 0xFF6A00,
+            shadow: 0x1A0402,
+            shadowAlpha: 0.6,
+            lightPanel: false,
+            glossAlpha: 0.14,
+            topEdgeAlpha: 0.4,
+            innerAlpha: 0.34,
+            goldEdgeAlpha: 0.65,
+            glowAlpha: 0.22,
+        };
+    }
+
+    // Цветочная призовая игра: зелёно-золотая «луговая» панель.
+    if (isFloraVisualActive()) {
+        return {
+            top: 0x3E8E41,
+            bottom: 0x25562A,
+            rim: 0xFFE45C,
+            inner: 0xFFF3B0,
+            gold: 0xFFD24A,
+            text: 0xFFFFFF,
+            textSoft: 0xEAF8D0,
+            glow: 0xCDEE8A,
+            shadow: 0x15301A,
+            shadowAlpha: 0.6,
+            lightPanel: false,
+            glossAlpha: 0.14,
+            topEdgeAlpha: 0.4,
+            innerAlpha: 0.34,
+            goldEdgeAlpha: 0.65,
+            glowAlpha: 0.22,
+        };
+    }
+
     // Призовая игра: праздничная фиолетово-золотая панель вместо обычной.
     if (isPrizeVisualActive()) {
         return {
@@ -437,7 +483,7 @@ export function initUI(onRestart, onRescue) {
         showSuperPrize(superPrizeState.amount, superPrizeState.onOk);
     }
     if (prizeIntroState && prizeIntroState.visible) {
-        showPrizeIntro(prizeIntroState.onOk);
+        showPrizeIntro(prizeIntroState.onOk, { title: prizeIntroState.title, hint: prizeIntroState.hint });
     }
 
     // Если попап был открыт и сумма ещё не начислена — показываем заново
@@ -1177,12 +1223,25 @@ function buildPrizeIntroPopup() {
     });
 
     prizeIntroLayer._box = box;
+    prizeIntroLayer._title = title;
+    prizeIntroLayer._hint = hint;
     uiLayer.addChild(prizeIntroLayer);
 }
 
-export function showPrizeIntro(onOk) {
-    prizeIntroState = { onOk: onOk || null, visible: true };
+const PRIZE_INTRO_DEFAULT_TITLE = 'ПРИЗОВОЙ РЕЖИМ';
+const PRIZE_INTRO_DEFAULT_HINT = 'Поле заполнено фигурами.\nУбирайте линии — массив опускается,\nа сверху приезжают новые.';
+
+export function showPrizeIntro(onOk, options = {}) {
+    prizeIntroState = {
+        onOk: onOk || null,
+        visible: true,
+        title: options.title || PRIZE_INTRO_DEFAULT_TITLE,
+        hint: options.hint || PRIZE_INTRO_DEFAULT_HINT,
+    };
     if (!prizeIntroLayer) return;
+
+    if (prizeIntroLayer._title) prizeIntroLayer._title.text = prizeIntroState.title;
+    if (prizeIntroLayer._hint) prizeIntroLayer._hint.text = prizeIntroState.hint;
 
     prizeIntroLayer.visible = true;
     prizeIntroLayer.alpha = 0;

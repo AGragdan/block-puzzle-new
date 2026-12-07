@@ -306,20 +306,89 @@ export function getAt(index) { return queue[index]; }
 // только на чтение — для тестов и инструментов; игровая логика набор не меняет.
 export function getShapes() { return SHAPES; }
 
-// Призовая игра: в ленте остаётся одна фигура — с самым большим ценником.
-// Приоритет у фигур, которые реально встают на текущее поле, чтобы приз не
-// закончился сразу; если не влезает ни одна — берём самую ценную.
-// Призовая игра: лента заполняется заново тремя фигурами, каждая из которых
-// гарантированно встаёт на новое поле (пул ограничен размером PRIZE_QUEUE_MAX_CELLS).
+// Ищет на «песочнице» (temp: 0 — свободно, 1 — занято) место для фигуры.
+function findTempSpot(shape, temp) {
+    for (let r = 0; r < BOARD_SIZE; r++) {
+        for (let c = 0; c < BOARD_SIZE; c++) {
+            let ok = true;
+            for (const [dc, dr] of shape.cells) {
+                const cc = c + dc, rr = r + dr;
+                if (cc < 0 || cc >= BOARD_SIZE || rr < 0 || rr >= BOARD_SIZE || temp[rr][cc] !== 0) {
+                    ok = false;
+                    break;
+                }
+            }
+            if (ok) return { col: c, row: r };
+        }
+    }
+    return null;
+}
+
+function markTemp(shape, spot, temp) {
+    for (const [dc, dr] of shape.cells) temp[spot.row + dr][spot.col + dc] = 1;
+}
+
+// Призовая игра: лента заполняется заново тремя фигурами, и все три можно
+// поставить ОДНОВРЕМЕННО (без пересечения), а значит — поставить по очереди
+// в любом порядке. Пул ограничен размером PRIZE_QUEUE_MAX_CELLS.
 export function fillQueueFitting() {
     queue.length = 0;
 
     const pool = getDrawPool();
     const fitting = pool.filter(s => canPlaceAnywhere(s));
     const source = fitting.length > 0 ? fitting : pool;
+    const bySize = source.slice().sort((a, b) => a.cells.length - b.cells.length);
+    // Фигуры, которыми можно ЗАВЕРШИТЬ ЛИНИЮ на текущем поле (если такие есть).
+    const linePool = fitting.filter(s => shapeCanClearLine(s));
+
+    // «Песочница» = текущее поле.
+    const grid = getGrid();
+    const temp = [];
+    for (let r = 0; r < BOARD_SIZE; r++) {
+        const row = new Array(BOARD_SIZE);
+        for (let c = 0; c < BOARD_SIZE; c++) row[c] = grid[r][c] !== 0 ? 1 : 0;
+        temp.push(row);
+    }
 
     while (queue.length < QUEUE_MAX) {
-        queue.push(makeShape(pickWeightedShape(source)));
+        let template = null;
+
+        // 0) Приоритет — фигура, которой можно завершить линию на текущем поле
+        // (если такая возможность есть). Ставим её на «песочницу».
+        if (linePool.length > 0) {
+            for (let attempt = 0; attempt < 40 && !template; attempt++) {
+                const cand = linePool[(Math.random() * linePool.length) | 0];
+                const spot = findTempSpot(cand, temp);
+                if (spot) { markTemp(cand, spot, temp); template = cand; }
+            }
+        }
+
+        // 1) Разнообразие: случайная фигура, которая встаёт на «песочницу».
+        for (let attempt = 0; attempt < 40 && !template; attempt++) {
+            const cand = pickWeightedShape(source);
+            const spot = findTempSpot(cand, temp);
+            if (spot) {
+                markTemp(cand, spot, temp);
+                template = cand;
+            }
+        }
+
+        // 2) Гарантия: самая мелкая фигура, которая ещё встаёт одновременно.
+        if (!template) {
+            for (const cand of bySize) {
+                const spot = findTempSpot(cand, temp);
+                if (spot) {
+                    markTemp(cand, spot, temp);
+                    template = cand;
+                    break;
+                }
+            }
+        }
+
+        // 3) Крайний случай (поле почти забито) — обычная влезающая фигура.
+        if (!template) template = pickWeightedShape(source);
+
+        queue.push(makeShape(template));
     }
     return queue;
 }
@@ -327,10 +396,19 @@ export function fillQueueFitting() {
 // Дозаполняет ленту до трёх фигур. guaranteeFitting — первая добавленная фигура
 // гарантированно встаёт на текущее поле (правило «после убранной линии»).
 export function refillQueue({ guaranteeFitting = false } = {}) {
+    const pool = getDrawPool();
+    // Фигуры, которыми можно завершить линию на текущем поле (если такие есть):
+    // в призовых играх лента доливается ими в первую очередь.
+    const linePool = pool.filter(s => shapeCanClearLine(s));
+
     while (queue.length < QUEUE_MAX) {
+        if (linePool.length > 0) {
+            queue.push(makeShape(pickWeightedShape(linePool)));
+            continue;
+        }
         if (guaranteeFitting) {
             guaranteeFitting = false;
-            const fitting = getDrawPool().filter(s => canPlaceAnywhere(s));
+            const fitting = pool.filter(s => canPlaceAnywhere(s));
             if (fitting.length > 0) {
                 queue.push(makeShape(pickWeightedShape(fitting)));
                 continue;
@@ -345,12 +423,15 @@ export function refillQueueNormal() {
     refillQueue();
 }
 
-// Призовая игра начинается только тогда, когда продолжать серию уже нечем:
-// ассист не может подобрать ни одной фигуры, убирающей линию. Если такая
-// фигура есть — она достанется игроку, и серия продолжается.
-export const PRIZE_TRIGGER_NAME = 'УЛЬТРА';
-// Столько линий в серии соответствует УЛЬТРА (SPECIAL_REWARDS[2], индекс 2 → 5).
-export const PRIZE_TRIGGER_COMBO = 5;
+// Призовая игра начинается, когда серия дошла до ПЕРФЕКТО (или дальше) и
+// продолжать её уже нечем: ассист не может подобрать фигуру, убирающую линию.
+// ПЕРФЕКТО — это 7 линий в серии (SPECIAL_REWARDS[4]: индекс 4 → comboLines 7).
+export const PRIZE_TRIGGER_NAME = 'ПЕРФЕКТО';
+export const PRIZE_TRIGGER_COMBO = 7;
+
+// Тестовый флаг «взводить приз сразу, без условия продолжения» отключён —
+// действует штатное правило баланса (ПЕРФЕКТО и продолжать нечем).
+export const PRIZE_TEST_START_ON_COMBO = false;
 
 // Может ли лента (без слота поставленной фигуры) продолжить серию своим ходом.
 export function canContinueCombo(usedIndex = -1) {
@@ -369,10 +450,13 @@ export function hasComboContinuationShape() {
 }
 
 export function shouldStartPrizeGame(specialText, usedIndex = -1) {
-    // Серия уже дошла до УЛЬТРА (сейчас или на прошлых ходах этой серии).
-    const ultraReached = specialText === PRIZE_TRIGGER_NAME
+    // Серия дошла до ПЕРФЕКТО (или дальше) — сейчас или на прошлых ходах.
+    const reached = specialText === PRIZE_TRIGGER_NAME
         || getComboLines() >= PRIZE_TRIGGER_COMBO;
-    if (!ultraReached) return false;
+    if (!reached) return false;
+
+    // Тестовый режим (если включён) — сразу, без проверки продолжения.
+    if (PRIZE_TEST_START_ON_COMBO) return true;
 
     // Есть чем продолжить — ассист выдаст такую фигуру, приз не начинаем.
     if (hasComboContinuationShape()) return false;
@@ -381,7 +465,7 @@ export function shouldStartPrizeGame(specialText, usedIndex = -1) {
     return !canContinueCombo(usedIndex);
 }
 
-// «Взведён ли» приз: серия дошла до УЛЬТРА и продолжать её нечем.
+// «Взведён ли» приз: серия дошла до ПЕРФЕКТО и продолжать её нечем.
 let prizeArmed = false;
 
 export function isPrizeArmed() {

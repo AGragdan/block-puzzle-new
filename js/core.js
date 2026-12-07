@@ -222,13 +222,13 @@ export const SPECIAL_REWARDS = [
     { name: 'СУПЕР',    points: 100 },
     { name: 'МЕГА',     points: 200 },
     { name: 'УЛЬТРА',   points: 300 },
-    { name: 'ХИТ',      points: 500 },
-    { name: 'ПЕРФЕКТО', points: 1000 },
-    { name: 'УЛЬТИМА',  points: 3000 },
-    { name: 'РЕКОРД',   points: 5000 },
-    { name: 'ЭПИК',     points: 10000 },
-    { name: 'ЛЕГЕНД',   points: 30000 },
-    { name: 'ТОП',      points: 50000 },
+    { name: 'ХИТ',      points: 400 },
+    { name: 'ПЕРФЕКТО', points: 500 },
+    { name: 'УЛЬТИМА',  points: 800 },
+    { name: 'РЕКОРД',   points: 1000 },
+    { name: 'ЭПИК',     points: 1500 },
+    { name: 'ЛЕГЕНД',   points: 2000 },
+    { name: 'ТОП',      points: 5000 },
 ];
 
 export function awardPoints(cellsToPlace, linesCleared, removedCount, tagMultiplier = 1, options = {}) {

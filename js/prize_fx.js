@@ -5,7 +5,7 @@ import { Graphics } from '../libs/pixi.min.mjs';
 import { effectsLayer } from './render.js';
 import { getLayout, cellToPixel, BOARD_SIZE } from './layout.js';
 import { animNow } from './anim_clock.js';
-import { drawGemBlock, drawChestBlock } from './prize_visual.js';
+import { drawGemBlock, drawStarBlock } from './prize_visual.js';
 
 const flying = [];
 
@@ -22,7 +22,7 @@ export function prizeBlockDie(col, row, color, chest = false) {
     const size = l.cellSize;
 
     const g = new Graphics();
-    if (chest) drawChestBlock(g, 0, 0, size);
+    if (chest) drawStarBlock(g, 0, 0, size);
     else drawGemBlock(g, 0, 0, size, color);
 
     g.pivot.set(size / 2, size / 2);

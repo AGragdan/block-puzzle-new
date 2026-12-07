@@ -104,37 +104,52 @@ export function drawGemBlock(gfx, x, y, size, color) {
     gfx.fill({ color: 0xFFFFFF, alpha: 0.08 });
 }
 
-// Блок-сундучок: каждый блок массива на поздней стадии — маленький сундук.
-export function drawChestBlock(gfx, x, y, size) {
+// Десять вершин пятиконечной звезды (плоский массив координат для gfx.poly).
+function starPoints(cx, cy, outer, inner) {
+    const pts = [];
+    for (let i = 0; i < 10; i++) {
+        const r = i % 2 === 0 ? outer : inner;
+        const a = -Math.PI / 2 + (i * Math.PI) / 5;
+        pts.push(cx + Math.cos(a) * r, cy + Math.sin(a) * r);
+    }
+    return pts;
+}
+
+// Спецблок: золотой квадратный блок с изображением звезды. Используется для
+// «ценных» клеток в обеих призовых играх (вместо прежней «висящей» звезды).
+export function drawStarBlock(gfx, x, y, size) {
     const s = size;
-    const pad = s * 0.10;
-    const bw = s - pad * 2;
-    const bh = s - pad * 2;
-    const r = Math.max(1, s * 0.10);
+    const cx = x + s / 2;
+    const cy = y + s / 2;
+    const r = Math.max(1, s * 0.16);
 
-    // Тень
-    gfx.roundRect(x + pad + s * 0.02, y + pad + s * 0.06, bw, bh, r);
-    gfx.fill({ color: 0x160A22, alpha: 0.45 });
+    // Мягкая тень
+    gfx.roundRect(x + s * 0.04, y + s * 0.07, s, s, r);
+    gfx.fill({ color: 0x3A2400, alpha: 0.45 });
 
-    // Корпус
-    gfx.roundRect(x + pad, y + pad, bw, bh, r);
-    gfx.fill(0x8B5A2B);
-
-    // Крышка
-    gfx.roundRect(x + pad, y + pad, bw, bh * 0.52, r);
-    gfx.fill(0xB5793B);
-
-    // Золотой стык крышки
-    gfx.rect(x + pad, y + pad + bh * 0.46, bw, Math.max(1, bh * 0.09));
+    // Тело спецблока — золото
+    gfx.roundRect(x, y, s, s, r);
     gfx.fill(PRIZE_GOLD);
 
-    // Замок и вертикальная полоса
-    gfx.rect(x + pad + bw * 0.44, y + pad + bh * 0.16, Math.max(1, bw * 0.12), bh * 0.66);
-    gfx.fill(PRIZE_GOLD);
-    gfx.circle(x + s / 2, y + pad + bh * 0.58, Math.max(1, bw * 0.10));
-    gfx.fill(0x6B3F12);
+    // Внутренняя панель (чуть темнее) — фон под звезду
+    const inset = s * 0.12;
+    gfx.roundRect(x + inset, y + inset, s - inset * 2, s - inset * 2, Math.max(1, r * 0.7));
+    gfx.fill(0xE0A020);
 
-    // Блик на крышке
-    gfx.roundRect(x + pad + bw * 0.12, y + pad + bh * 0.10, bw * 0.46, bh * 0.14, s * 0.05);
-    gfx.fill({ color: 0xFFFFFF, alpha: 0.22 });
+    // Верхний блик панели
+    gfx.roundRect(x + inset, y + inset, s - inset * 2, (s - inset * 2) * 0.24, Math.max(1, r * 0.6));
+    gfx.fill({ color: 0xFFFFFF, alpha: 0.26 });
+
+    // Контур блока
+    gfx.roundRect(x, y, s, s, r);
+    gfx.stroke({ color: 0x8A5A00, width: Math.max(1, s * 0.05), alpha: 0.9 });
+
+    // Звезда-эмблема (светлая) по центру
+    const outer = s * 0.30;
+    const inner = outer * 0.45;
+    const pts = starPoints(cx, cy, outer, inner);
+    gfx.poly(pts);
+    gfx.fill(0xFFF8E1);
+    gfx.poly(pts);
+    gfx.stroke({ color: 0x8A5A00, width: Math.max(1, s * 0.02), alpha: 0.55, join: 'round' });
 }

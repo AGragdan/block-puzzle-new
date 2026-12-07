@@ -17,18 +17,21 @@ import { getGrid, resetCombo, addBonusPoints } from './core.js';
 import { fillQueueFitting, refillQueue, setQueueSizeLimit, shouldStartPrizeNow, resetPrizeArmed } from './pieces.js';
 import { getLayout, cellToPixel } from './layout.js';
 import { setPrizeVisual, isPrizeVisualActive, PRIZE_GOLD } from './prize_visual.js';
+import { setVolcanoVisual, isVolcanoVisualActive, VOLCANO_GOLD, VOLCANO_COLORS } from './prize_volcano_visual.js';
 import {
-    generateContent, fillBoardFromContent, descendRows, descentOffsets,
+    generateContent, fillBoardFromContent, descendRows, descentOffsets, ascendRows, ascentOffsets,
     filledRows, countChests, normalizeChests, feedHasChests,
     CHEST_POINTS, PRIZE_QUEUE_MAX_CELLS,
-    PRIZE_CHEST_LINE_LIMIT, PRIZE_SUPER_REWARD,
+    PRIZE_CHEST_LINE_LIMIT, PRIZE_SUPER_CLASSIC, PRIZE_SUPER_VOLCANIC,
 } from './prize_field.js';
 import { updatePrizeFx, clearPrizeFx } from './prize_fx.js';
+import { updateVolcanoFx, clearVolcanoFx } from './prize_volcano_fx.js';
 import { animNow, isAnimPaused } from './anim_clock.js';
 import { screenFlash, screenShake, burstParticles, floatText, addTextToQueue } from './effects.js';
 import { fxConfetti, fxRays, fxVignette } from './fx.js';
-import { playPrizeStart, playPrizeChest, playPrizeWin, playPrizeFail } from './sound.js';
+import { playPrizeStart, playVolcanoStart, playPrizeChest, playPrizeWin, playPrizeFail } from './sound.js';
 import { showSuperPrize, rebuildUI, hideSuperPrize } from './ui.js';
+import { markPrizeGameWon } from './prize_state.js';
 
 // Тайминги (мс). Скорость опускания специально медленная и плавная: игрок
 // должен видеть, что массив поехал вниз и сверху приехали новые фигуры.
@@ -42,6 +45,7 @@ const PRIZE_COLORS = [0xFFD24A, 0xFF3D8B, 0x36D1DC, 0x8E5BFF, 0x59E36A];
 
 let active = false;
 let phase = 'idle';               // 'idle' | 'play' | 'done'
+let currentTheme = 'classic';     // 'classic' | 'volcanic' (обе — вертикальный массив)
 let linesTotal = 0;               // линий убрано в призовой игре
 let linesWithChests = 0;          // линий убрано после появления сундучков
 let chestsActive = false;
@@ -114,17 +118,20 @@ function applyMoveProgress(progress) {
         setBoardRowOffsets(moveOffsets.map(v => v * rest));
     } else {
         setBoardRowOffsets(null);
-        setBoardContentOffset(-moveRows * rest);
+        // classic — въезд сверху (отрицательный сдвиг), volcanic — снизу (положительный).
+        const dir = currentTheme === 'volcanic' ? 1 : -1;
+        setBoardContentOffset(dir * moveRows * rest);
     }
 }
 
-// По-рядный сдвиг для анимации опускания (см. js/prize_field.js).
+// По-рядный сдвиг для анимации (опускание — classic, подъём — volcanic).
 function buildDescentOffsets(clearedRows) {
-    return descentOffsets(clearedRows);
+    return currentTheme === 'volcanic' ? ascentOffsets(clearedRows) : descentOffsets(clearedRows);
 }
 
 function updatePrize() {
     updatePrizeFx();
+    updateVolcanoFx();
     if (!busyMode) return;
 
     const now = animNow();
@@ -158,9 +165,10 @@ function updatePrize() {
 
 // ---------------- ПУБЛИЧНЫЙ API ДЛЯ ИГРЫ ----------------
 
-export function startPrizeGame() {
+export function startPrizeGame(theme = 'classic') {
     if (active) return;
 
+    currentTheme = (theme === 'volcanic') ? 'volcanic' : 'classic';
     active = true;
     resetPrizeArmed();
     phase = 'play';
@@ -181,13 +189,16 @@ export function startPrizeGame() {
     setQueueSizeLimit(PRIZE_QUEUE_MAX_CELLS);
     fillQueueFitting();
 
-    setPrizeVisual(true);               // праздничный вид поля, блоков и панелей
+    // Праздничный (или вулканический) вид поля, блоков и панелей.
+    if (currentTheme === 'volcanic') setVolcanoVisual(true);
+    else setPrizeVisual(true);
 
     rebuildUI();
     drawBackground();
     drawQueue();
 
-    playPrizeStart();
+    if (currentTheme === 'volcanic') playVolcanoStart();
+    else playPrizeStart();
 
     // Заполненное поле «въезжает» сверху.
     startMove('entry', Math.max(1, filledRows(getGrid())), ENTRY_START_DELAY, ENTRY_ROW_MS, celebrateStart);
@@ -196,22 +207,13 @@ export function startPrizeGame() {
 function celebrateStart() {
     const c = center();
     const l = getLayout();
-    screenFlash(PRIZE_GOLD, 0.55, 520);
+    const gold = currentTheme === 'volcanic' ? VOLCANO_GOLD : PRIZE_GOLD;
+    const colors = currentTheme === 'volcanic' ? VOLCANO_COLORS : PRIZE_COLORS;
+    screenFlash(gold, 0.55, 520);
     screenShake(9, 380);
-    fxRays(c.x, c.y, {
-        color: PRIZE_GOLD,
-        count: 14,
-        radius: l.boardPixelSize * 0.9,
-        duration: 900,
-        alpha: 0.4,
-    });
-    fxConfetti(c.x, c.y, {
-        colors: PRIZE_COLORS,
-        count: 40,
-        life: 1600,
-        power: 320,
-    });
-    fxVignette({ color: 0x2A0F4A, duration: 900, alpha: 0.2 });
+    fxRays(c.x, c.y, { color: gold, count: 14, radius: l.boardPixelSize * 0.9, duration: 900, alpha: 0.4 });
+    fxConfetti(c.x, c.y, { colors, count: 40, life: 1600, power: 320 });
+    fxVignette({ color: currentTheme === 'volcanic' ? 0x3A0A04 : 0x2A0F4A, duration: 900, alpha: 0.2 });
 }
 
 // Ход в призовом режиме: lineCount — убранные линии, clearedRows — индексы
@@ -229,7 +231,10 @@ export function onPrizePlacement({ lineCount = 0, clearedRows = [], chestCells =
 
     // Опускание ТОЛЬКО после убранных горизонтальных линий: ровно на столько же
     // рядов, сверху приезжают новые ряды ленты. Ничего не уплотняется.
-    const rows = descendRows(getGrid(), feed, clearedRows);
+    // Сдвиг массива: classic — вниз (descend), volcanic — вверх (ascend).
+    const rows = currentTheme === 'volcanic'
+        ? ascendRows(getGrid(), feed, clearedRows)
+        : descendRows(getGrid(), feed, clearedRows);
 
     const afterMove = () => {
         // Лента снова полная. Если ход убрал любую линию — первая добавленная
@@ -318,24 +323,26 @@ function winPrize() {
     pendingAfterDescent = null;
     phase = 'done';
 
-    addBonusPoints(PRIZE_SUPER_REWARD);
+    // Первый приз пройден — теперь при следующем «взведении» запустится
+    // следующая по порядку призовая игра (цветочная ↔ обычная).
+    markPrizeGameWon();
+
+    // Суперприз зависит от игры: вулканическая — 5000, обычная призовая — 1000.
+    const reward = currentTheme === 'volcanic' ? PRIZE_SUPER_VOLCANIC : PRIZE_SUPER_CLASSIC;
+    addBonusPoints(reward);
 
     const c = center();
     const l = getLayout();
+    const gold = currentTheme === 'volcanic' ? VOLCANO_GOLD : PRIZE_GOLD;
+    const colors = currentTheme === 'volcanic' ? VOLCANO_COLORS : PRIZE_COLORS;
     playPrizeWin();
     screenFlash(0xFFFFFF, 0.6, 600);
     screenShake(8, 400);
-    fxRays(c.x, c.y, {
-        color: PRIZE_GOLD,
-        count: 16,
-        radius: l.boardPixelSize,
-        duration: 1200,
-        alpha: 0.45,
-    });
-    fxConfetti(c.x, c.y, { colors: PRIZE_COLORS, count: 60, life: 2200, power: 380 });
-    fxVignette({ color: PRIZE_GOLD, duration: 1000, alpha: 0.12 });
+    fxRays(c.x, c.y, { color: gold, count: 16, radius: l.boardPixelSize, duration: 1200, alpha: 0.45 });
+    fxConfetti(c.x, c.y, { colors, count: 60, life: 2200, power: 380 });
+    fxVignette({ color: gold, duration: 1000, alpha: 0.12 });
 
-    showSuperPrize(PRIZE_SUPER_REWARD, () => finishPrizeGame());
+    showSuperPrize(reward, () => finishPrizeGame());
 }
 
 function failPrize() {
@@ -353,9 +360,9 @@ function failPrize() {
 
 // Возврат в обычный режим. Поле и счёт сохраняются, игра продолжается.
 function finishPrizeGame() {
-    normalizeChests(getGrid());       // сундучки снова обычные блоки
-    setPrizeVisual(false);
-    clearPrizeFx();
+    normalizeChests(getGrid());       // звёзды снова обычные блоки
+    if (currentTheme === 'volcanic') { setVolcanoVisual(false); clearVolcanoFx(); }
+    else { setPrizeVisual(false); clearPrizeFx(); }
     setBoardContentOffset(0);
     setBoardRowOffsets(null);
 
@@ -367,6 +374,7 @@ function finishPrizeGame() {
     linesTotal = 0;
     linesWithChests = 0;
     feed = [];
+    currentTheme = 'classic';
 
     setQueueSizeLimit(0);             // обычная лента снова без ограничений
     refillQueue();
@@ -392,13 +400,16 @@ export function stopPrizeGame() {
 
     hideSuperPrize();
     clearPrizeFx();
+    clearVolcanoFx();
     setBoardContentOffset(0);
     setBoardRowOffsets(null);
     setQueueSizeLimit(0);             // обычная лента снова без ограничений
 
-    if (isPrizeVisualActive()) {
+    if (isPrizeVisualActive() || isVolcanoVisualActive()) {
         normalizeChests(getGrid());
         setPrizeVisual(false);
+        setVolcanoVisual(false);
+        currentTheme = 'classic';
         rebuildUI();
         drawBackground();
         drawBoard();

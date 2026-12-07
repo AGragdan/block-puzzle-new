@@ -1,5 +1,5 @@
 import { Graphics } from '../libs/pixi.min.mjs';
-import { app, queueLayer, drawHighlight, clearHighlight, getShapeColor, getCellColor, drawQueue, flashQueueInvalid, popPlacedShape } from './render.js';
+import { app, queueLayer, drawHighlight, clearHighlight, getShapeColor, getCellColor, drawQueue, flashQueueInvalid, shrinkGrowPlacedShape } from './render.js';
 import { getLayout, pixelToCell, cellToPixel, BOARD_SIZE, QUEUE_SLOTS } from './layout.js';
 import { getAt, removeAt, getQueue, replaceWithHammer } from './pieces.js';
 import { getCell, setCell, findFullLines, clearLines, awardPoints, wouldClearLines, getHasHammer, setHasHammer, isGameStuck, clearArea3x3, getComboLines, isShapeLocked } from './core.js';
@@ -11,12 +11,20 @@ import { isGameOverVisible, animateHammerToPanel, showNewRecord, isRecordVisible
 import { playPlace, playLine, playCombo, playHammer } from './sound.js';
 import { animNow } from './anim_clock.js';
 import { isPrizeVisualActive } from './prize_visual.js';
+import { isFloraVisualActive } from './prize_flora_visual.js';
+import { isVolcanoVisualActive } from './prize_volcano_visual.js';
 import { prizeBlockDie } from './prize_fx.js';
+import { floraBlockDie } from './prize_flora_fx.js';
+import { volcanoBlockDie } from './prize_volcano_fx.js';
 import { CHEST_VALUE, PRIZE_MOVE_POINTS } from './prize_field.js';
 import {
     isPrizeModeActive, isPrizeBusy, isPrizeTrigger, startPrizeGame,
     onPrizePlacement, onPrizeHammer,
 } from './prize_mode.js';
+import {
+    isFloraModeActive, isFloraBusy, startFloraGame, onFloraPlacement, onFloraHammer,
+} from './prize_flora_mode.js';
+import { getNextPrizeKind } from './prize_state.js';
 
 let ghost = null;
 let dragging = false;
@@ -68,7 +76,9 @@ function canPlace(shape, col, row) {
 // в обычной — прежний эффект.
 function killBlock(col, row, val) {
     const color = getCellColor(val);
-    if (isPrizeVisualActive()) prizeBlockDie(col, row, color, val === CHEST_VALUE);
+    if (isVolcanoVisualActive()) volcanoBlockDie(col, row, color, val === CHEST_VALUE);
+    else if (isFloraVisualActive()) floraBlockDie(col, row, color, val === CHEST_VALUE);
+    else if (isPrizeVisualActive()) prizeBlockDie(col, row, color, val === CHEST_VALUE);
     else blockDie(col, row, color);
 }
 
@@ -299,7 +309,7 @@ export function initDrag(onPlaced) {
 
     app.stage.on('pointerdown', (e) => {
         if (isGameOverVisible() || isRecordVisible() || isStartBonusVisible() || isSuperPrizeVisible() || isPrizeIntroVisible()) return;
-        if (isPrizeBusy()) return;   // массив ещё падает — ход недоступен
+        if (isPrizeBusy() || isFloraBusy()) return;   // массив ещё движется — ход недоступен
         if (dragging || returning) return;
 
         const queue = getQueue();
@@ -419,10 +429,11 @@ export function initDrag(onPlaced) {
             // Молоток освободил область — возвращаемся к обычной выдаче.
             // Линию он не убирает, поэтому правило «новая фигура гарантированно
             // встаёт» (js/pieces.js, removeAt(…, clearedLines)) не включаем.
-            removeAt(dragIndex, false, { incrementPrices: !isPrizeModeActive() });
+            removeAt(dragIndex, false, { incrementPrices: !(isPrizeModeActive() || isFloraModeActive()) });
 
-            // Призовая игра: сундучки от молотка и «оседание» массива
+            // Призовая/цветочная игра: звёзды от молотка и «оседание» массива
             if (isPrizeModeActive()) onPrizeHammer(chestCells);
+            else if (isFloraModeActive()) onFloraHammer(chestCells);
 
             queueLayer.removeChild(ghost);
             ghost.destroy();
@@ -478,7 +489,7 @@ export function initDrag(onPlaced) {
                 }
             }
 
-            const prizeMode = isPrizeModeActive();
+            const anyPrize = isPrizeModeActive() || isFloraModeActive();
             const chestCells = colorsBefore.filter(cell => cell.val === CHEST_VALUE);
 
             let removedCount = 0;
@@ -487,16 +498,17 @@ export function initDrag(onPlaced) {
                 removedCount = removed.length;
             }
 
-            // Микроанимация установки: блоки слегка вспухают и возвращаются
-            popPlacedShape(dragShape, col, row);
+            // Анимация установки: блоки сжимаются, затем возвращаются к обычному
+            // размеру (полсекунды). Прежняя деформация-«вспухание» отменена.
+            shrinkGrowPlacedShape(dragShape, col, row);
 
             // Ценник фигуры умножает очки за установку в обычной игре.
             // В призовой игре ценников нет: каждый ход даёт фиксированные 200 очков.
             const tagMultiplier = dragShape.priceTag || 1;
 
             const result = awardPoints(placedCells, lineCount, removedCount, tagMultiplier, {
-                noCombo: prizeMode,
-                fixedPoints: prizeMode ? PRIZE_MOVE_POINTS : undefined,
+                noCombo: anyPrize,
+                fixedPoints: anyPrize ? PRIZE_MOVE_POINTS : undefined,
             });
 
             if (lineCount > 0) {
@@ -536,8 +548,8 @@ export function initDrag(onPlaced) {
                 showScoreGain(result.gained, getTagIconTier(result.tagMultiplier));
             }
 
-            // В призовой игре ценников у фигур нет — по-клеточные «+N» не рисуем.
-            if (!prizeMode) {
+            // В призовой/цветочной игре ценников у фигур нет — по-клеточные «+N» не рисуем.
+            if (!anyPrize) {
                 for (const cell of result.scoredCells) {
                     const { x, y } = cellToPixel(cell.col, cell.row);
                     const cx = x + l.cellSize / 2;
@@ -646,16 +658,33 @@ export function initDrag(onPlaced) {
             // В призовой игре лента доливается после опускания массива — тогда
             // гарантия «фигура встанет» считается по итоговому полю.
             removeAt(dragIndex, lineCount > 0, {
-                deferRefill: prizeMode,
-                incrementPrices: !prizeMode,
+                deferRefill: anyPrize,
+                incrementPrices: !anyPrize,
             });
 
             if (prizeTrigger) {
                 // Призовой режим объявляется попапом; поле заполнится по кнопке ОК.
-                showPrizeIntro(() => startPrizeGame());
+                // Игры идут по порядку: призовая → цветочная → вулканическая → …
+                const kind = getNextPrizeKind();
+                if (kind === 'flora') {
+                    showPrizeIntro(() => startFloraGame(), {
+                        title: 'ЦВЕТОЧНЫЙ ПРИЗ',
+                        hint: 'Массив едет справа налево.\nУбирайте ВЕРТИКАЛЬНЫЕ линии —\nсправа приезжают новые столбцы.',
+                    });
+                } else if (kind === 'volcanic') {
+                    showPrizeIntro(() => startPrizeGame('volcanic'), {
+                        title: 'ВУЛКАНИЧЕСКИЙ ПРИЗ',
+                        hint: 'Поле заполнено «раскалённым камнем».\nУбирайте ГОРИЗОНТАЛЬНЫЕ линии —\nмассив опускается, сверху приезжают новые.',
+                    });
+                } else {
+                    showPrizeIntro(() => startPrizeGame());
+                }
             } else if (isPrizeModeActive()) {
                 // Призовая игра: сундучки, опускание массива на убранные линии
                 onPrizePlacement({ lineCount, chestCells, clearedRows: rows });
+            } else if (isFloraModeActive()) {
+                // Цветочная игра: сдвиг справа налево по убранным вертикальным линиям
+                onFloraPlacement({ lineCount, chestCells, clearedCols: cols });
             }
 
             queueLayer.removeChild(ghost);
