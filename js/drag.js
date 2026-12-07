@@ -1,5 +1,5 @@
 import { Graphics } from '../libs/pixi.min.mjs';
-import { app, queueLayer, drawHighlight, clearHighlight, getShapeColor, getCellColor, drawQueue, flashQueueInvalid, shrinkGrowPlacedShape } from './render.js';
+import { app, queueLayer, drawHighlight, clearHighlight, getShapeColor, getCellColor, drawQueue, flashQueueInvalid, shrinkGrowPlacedShape, setPushTarget, clearPush } from './render.js';
 import { getLayout, pixelToCell, cellToPixel, BOARD_SIZE, QUEUE_SLOTS } from './layout.js';
 import { getAt, removeAt, getQueue, replaceWithHammer } from './pieces.js';
 import { getCell, setCell, findFullLines, clearLines, awardPoints, wouldClearLines, getHasHammer, setHasHammer, isGameStuck, clearArea3x3, getComboLines, isShapeLocked } from './core.js';
@@ -225,6 +225,36 @@ function updateHighlight() {
     else drawHighlight(dragShape, col, row, 'valid');
 }
 
+// --- «Толкание» занятых блоков под перетаскиваемой фигурой (только визуал) ---
+let prevPushX = 0;
+let prevPushY = 0;
+
+function updatePushFromDrag(px, py) {
+    if (!dragShape || dragShape.isHammer || !ghost
+        || isPrizeVisualActive() || isFloraVisualActive() || isVolcanoVisualActive()) {
+        clearPush();
+        return;
+    }
+    const dx = px - prevPushX;
+    const dy = py - prevPushY;
+    prevPushX = px;
+    prevPushY = py;
+    if (dx === 0 && dy === 0) return;   // нового движения нет — тикер держит/ослабляет
+
+    const l = getLayout();
+    const cell = l.cellSize;
+    const keys = [];
+    for (const [dc, dr] of dragShape.cells) {
+        const cx = ghost.x + dc * cell + cell / 2;
+        const cy = ghost.y + dr * cell + cell / 2;
+        const col = Math.floor((cx - l.boardX) / cell);
+        const row = Math.floor((cy - l.boardY) / cell);
+        if (col < 0 || col >= BOARD_SIZE || row < 0 || row >= BOARD_SIZE) continue;
+        if (getCell(col, row) !== 0) keys.push(`${col},${row}`);
+    }
+    setPushTarget(keys, dx, dy);
+}
+
 function animateReturn(onDone) {
     if (!ghost) return;
     returning = true;
@@ -340,6 +370,9 @@ export function initDrag(onPlaced) {
         downY = e.global.y;
         moved = false;
         pulseStart = 0;   // пульсация включится после выезда
+        prevPushX = e.global.x;
+        prevPushY = e.global.y;
+        clearPush();
 
         const l = getLayout();
         const color = shape.isHammer ? 0xffaa00 : getShapeColor(shape);
@@ -378,10 +411,13 @@ export function initDrag(onPlaced) {
         ghost.x = pos.x;
         ghost.y = pos.y;
         updateHighlight();
+        if (moved) updatePushFromDrag(e.global.x, e.global.y);
+        else clearPush();
     });
 
     app.stage.on('pointerup', (e) => {
         if (!dragging) return;
+        clearPush();
 
         if (!moved) {
             dragging = false;
@@ -592,20 +628,14 @@ export function initDrag(onPlaced) {
                         case 'ТОП':      specialColor = 0x00FFFF; break;
                     }
 
+                    // Очки серии прибавляем к самой надписи: «СУПЕР+100».
+                    // При старте полёта на панель очки убираются (летит «СУПЕР»).
                     addTextToQueue(
-                        `${result.specialText}!`,
+                        `${result.specialText}+${result.specialPoints}`,
                         specialColor,
                         'special',
-                        textDelay
-                    );
-                    textDelay += 400;
-
-                    addTextToQueue(
-                        `+${result.specialPoints}`,
-                        specialColor,
-                        'bonus',
                         textDelay,
-                        { zone: Math.floor(Math.random() * 5) }
+                        { specialWord: result.specialText }
                     );
                     textDelay += 400;
                 }

@@ -505,6 +505,15 @@ function nextSpecialFadeDuration(text) {
     return getSpecialTextFadeDuration(shows);
 }
 
+// Цель полёта спец-надписей — индикатор комбо на панели (задаётся из ui.js).
+let specialFlyTargetGetter = null;
+export function setSpecialFlyTargetGetter(fn) { specialFlyTargetGetter = fn; }
+
+// Слой для летящих спец-надписей — ПОВЕРХ панели (это uiLayer из ui.js),
+// чтобы надписи не уходили под панель. Задаётся из ui.js.
+let specialFlyLayer = null;
+export function setSpecialFlyLayer(layer) { specialFlyLayer = layer; }
+
 // Основная функция добавления текста в очередь
 // type: 'line' | 'special' | 'bonus'
 // posY: смещение по Y от центра (для special)
@@ -564,9 +573,54 @@ export function addTextToQueue(text, color, type, delay, extra = {}) {
         fadeStart: TEXT_HOLD,        // когда начинается исчезновение
         fadeDuration: TEXT_FADE_DEFAULT,
         type,
+        specialWord: extra.specialWord || null,
     });
 }
 
+
+// Спец-надпись: «поп» (0 → POP_MS), затем плавный полёт к цели на панели с
+// уменьшением масштаба (POP_MS → total). В последние ~18% — лёгкое растворение.
+function updateSpecialText(item, elapsed) {
+    const POP_MS = 220;
+    const FLY_MS = 680;
+    const total = POP_MS + FLY_MS;
+    if (elapsed >= total) return true;
+
+    // Очки убираем в КОНЦЕ полёта — почти у самой панели (долетает уже слово).
+    if (!item.specialTrimmed && elapsed >= POP_MS + FLY_MS * 0.9 && item.specialWord && item.specialTextNode) {
+        item.specialTextNode.text = item.specialWord;
+        item.specialTrimmed = true;
+    }
+
+    const g = item.gfx;
+    const startX = item.special ? item.special.startX : item.x;
+    const startY = item.special ? item.special.startY : item.y;
+    const tgt = specialFlyTargetGetter ? specialFlyTargetGetter() : null;
+
+    let scale, x, y, alpha = 1;
+    if (elapsed < POP_MS) {
+        const u = elapsed / POP_MS;
+        const e = 1 - Math.pow(1 - u, 3);
+        scale = 0.7 + (1.15 - 0.7) * e;
+        x = startX;
+        y = startY;
+    } else {
+        const u = Math.min((elapsed - POP_MS) / FLY_MS, 1);
+        const e = u < 0.5 ? 2 * u * u : 1 - Math.pow(-2 * u + 2, 2) / 2;  // ease-in-out
+        const tx = tgt ? tgt.x : startX;
+        const ty = tgt ? tgt.y : (startY - 300);
+        const ts = tgt ? tgt.scale : 0.32;
+        scale = 1.15 + (ts - 1.15) * e;
+        x = startX + (tx - startX) * e;
+        y = startY + (ty - startY) * e;
+        if (u > 0.82) alpha = Math.max(0, 1 - (u - 0.82) / 0.18);
+    }
+    g.scale.set(scale);
+    g.x = x;
+    g.y = y;
+    g.alpha = alpha;
+    return false;
+}
 
 // Обновление очереди текстов
 function updateTextQueue() {
@@ -581,12 +635,6 @@ function updateTextQueue() {
             const l = getLayout();
             const isSpecial = item.type === 'special';
             const fontSize = l.cellSize * (isSpecial ? 1.3 : 1.0);
-
-            // Для спецнадписей скорость исчезновения зависит от числа показов
-            // этого слова (1–2 / 3–10 / 11+). Появление и «поп» не ускоряются.
-            if (isSpecial) {
-                item.fadeDuration = nextSpecialFadeDuration(item.text);
-            }
 
             const style = {
                 fontFamily: 'Pacifico',
@@ -610,31 +658,18 @@ function updateTextQueue() {
             t.anchor.set(0.5);
 
             if (isSpecial) {
-                // Лента-подложка с золотой окантовкой и блик — «дорогая» плашка
-                const padX = fontSize * 0.62;
-                const padY = fontSize * 0.36;
-                const w = t.width + padX * 2;
-                const h = t.height + padY * 2;
-
-                const ribbon = new Graphics();
-                ribbon.roundRect(-w / 2, -h / 2, w, h, h * 0.45);
-                ribbon.fill({ color: 0x1B2438, alpha: 0.72 });
-                ribbon.stroke({ color: 0xFFD54F, width: Math.max(1.5, fontSize * 0.05), alpha: 0.9 });
-
-                const sheen = new Graphics();
-                sheen.roundRect(-w / 2 + 3, -h / 2 + 3, w - 6, h * 0.42, h * 0.3);
-                sheen.fill({ color: 0xffffff, alpha: 0.09 });
-
+                // Без плашки: только надпись. Рисуем поверх всего (app.stage),
+                // чтобы она «долетала» до индикатора комбо на панели.
                 const wrap = new Container();
-                wrap.addChild(ribbon);
-                wrap.addChild(sheen);
                 wrap.addChild(t);
                 wrap.x = item.x;
                 wrap.y = item.y;
                 wrap.alpha = 0;
-                wrap.scale.set(0.8);
-                floatLayer.addChild(wrap);
+                wrap.scale.set(0.7);
+                (specialFlyLayer || app.stage).addChild(wrap);
                 item.gfx = wrap;
+                item.special = { startX: item.x, startY: item.y };
+                item.specialTextNode = t;
             } else {
                 t.x = item.x;
                 t.y = item.y;
@@ -646,13 +681,26 @@ function updateTextQueue() {
         }
         
         const elapsed = now - item.startTime;
+
+        // Спец-надписи (СУПЕР, МЕГА, …): без плашки — всплывают и улетают к
+        // индикатору комбо на панели, уменьшаясь по ходу.
+        if (item.type === 'special') {
+            const done = updateSpecialText(item, elapsed);
+            if (done) {
+                if (item.gfx.parent) item.gfx.parent.removeChild(item.gfx);
+                item.gfx.destroy({ children: true });
+                textQueue.splice(i, 1);
+            }
+            continue;
+        }
+
         const t = Math.min(elapsed / item.duration, 1);
 
         // Надпись убираем, когда она полностью растворилась.
         // У спецнадписей fadeDuration сокращается с числом показов, поэтому
         // они исчезают раньше, но «поп» и движение остаются прежними.
         if (elapsed >= item.fadeStart + item.fadeDuration) {
-            floatLayer.removeChild(item.gfx);
+            if (item.gfx.parent) item.gfx.parent.removeChild(item.gfx);
             item.gfx.destroy({ children: true });
             textQueue.splice(i, 1);
             continue;

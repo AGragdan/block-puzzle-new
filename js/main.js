@@ -46,7 +46,7 @@ window.addEventListener('orientationchange', checkOrientation);
 
 async function loadFont() {
     const FONTS = [
-        { family: 'Pacifico', url: 'url(fonts/russo_one.ttf)' },
+        { family: 'Pacifico', url: 'url(fonts/rubik-black.ttf)' },
         // Noto Emoji — монохромные эмодзи (значок «палец вверх» и т.п.)
         { family: 'NotoEmoji', url: 'url(fonts/NotoEmoji.ttf)' },
     ];

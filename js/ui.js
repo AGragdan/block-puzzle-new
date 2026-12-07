@@ -1,9 +1,9 @@
 import { Container, Text, Graphics, FillGradient } from '../libs/pixi.min.mjs';
-import { app } from './render.js';
+import { app, floatLayer } from './render.js';
 import { getLayout } from './layout.js';
 import { getCurrentTheme } from './theme.js';
 import { getTotalScore, getBestScore, getHasHammer, getComboLines, SPECIAL_REWARDS } from './core.js';
-import { makeIconSprite } from './effects.js';
+import { makeIconSprite, setSpecialFlyTargetGetter, setSpecialFlyLayer } from './effects.js';
 import {
     SCORE_GAIN_FONT,
     SCORE_GAIN_ICON,
@@ -471,6 +471,9 @@ export function initUI(onRestart, onRescue) {
     uiLayer.removeChildren();
 
     buildUI();
+    // Всплывающие надписи/числа (в т.ч. «+N 👍») — ПОВЕРХ панели, но под
+    // попапами: держим floatLayer внутри uiLayer, сразу над HUD и до попапов.
+    uiLayer.addChild(floatLayer);
     buildGameOverScreen();
     buildRecordPopup();
     buildStartBonusPopup();
@@ -777,6 +780,8 @@ function buildUI() {
     comboText._maxWidth = panelW * 0.32;
     comboText._fitScale = 1;
     uiLayer.addChild(comboText);
+    setSpecialFlyTargetGetter(getComboFlyTarget);
+    setSpecialFlyLayer(floatLayer);
 
     comboLabel = '';
     comboTween = null;
@@ -2079,6 +2084,18 @@ function animateUI() {
     animateScoreGainLabels(animNow());
 
     animateStartBonus();
+}
+
+// Куда «улетают» спец-надписи: центр индикатора комбо на панели + масштаб под
+// его шрифт. Возвращает null, если панель ещё не готова.
+function getComboFlyTarget() {
+    if (!comboText) return null;
+    const l = getLayout();
+    const flyFont = l.cellSize * 1.3;      // совпадает с fontSize спец-надписи в effects.js
+    const labelFont = Number(comboText.style.fontSize) || flyFont;
+    const sc = Number(comboText.scale.x) || 1;
+    const centerX = comboText.x - (comboText.width * sc) / 2;   // anchor (1, 0.5)
+    return { x: centerX, y: comboText.y, scale: (labelFont / flyFont) * sc };
 }
 
 export function drawUI() {

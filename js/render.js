@@ -50,6 +50,14 @@ export async function initRender() {
     app.ticker.add(animateQueue);
     app.ticker.add(animatePlaceFx);
     app.ticker.add(updateLineWave);
+    app.ticker.add(animatePush);
+    app.ticker.add(animateIdleShimmer);
+
+    // Таймер бездействия: любое действие указателя сбрасывает «мерцание».
+    lastActivityTime = animNow();
+    for (const evName of ['pointerdown', 'pointermove', 'pointerup', 'pointercancel']) {
+        window.addEventListener(evName, noteActivity, { passive: true });
+    }
 }
 
 export function onResize(callback) {
@@ -550,8 +558,156 @@ export function setBoardColOffsets(offsets) {
     boardColOffsets = offsets && offsets.length ? offsets : null;
 }
 
+// ---------------- «ТОЛКАНИЕ» ЗАНЯТЫХ БЛОКОВ ПРИ ПЕРЕТАСКИВАНИИ ----------------
+// Когда фигуру тащат над занятыми клетками, стоящие там блоки слегка сдвигаются
+// в сторону движения, а когда фигура уходит/останавливается — плавно
+// возвращаются на место. Только визуал: сетка и логика игры не меняются.
+const PUSH_MAX_FRAC = 0.05;     // максимальное смещение — 5% клетки
+const PUSH_DEADZONE_PX = 0.5;   // меньше — считаем, что движения нет
+const PUSH_HOLD_MS = 120;       // сколько держим смещение после последнего движения
+const PUSH_EASE = 0.25;         // плавность приближения к цели (за кадр)
+
+const blockRefs = new Map();    // "c,r" -> { gfx, ox, oy, baseX, baseY }
+let pushActive = new Set();     // клетки, которые сейчас «толкаем»
+let pushVecX = 0, pushVecY = 0; // текущий вектор смещения (пиксели)
+let pushLastUpdate = -1e9;
+
+function registerBlockRef(key, gfx) {
+    blockRefs.set(key, { gfx, ox: 0, oy: 0, baseX: gfx.x, baseY: gfx.y });
+}
+
+// Во время перетаскивания: набор занятых клеток под фигурой + шаг движения
+// указателя. Смещение направлено по направлению этого движения.
+export function setPushTarget(keys, dx, dy) {
+    pushActive = new Set(keys);
+    const speed = Math.hypot(dx, dy);
+    if (speed < PUSH_DEADZONE_PX) {
+        pushVecX = 0; pushVecY = 0;
+    } else {
+        const maxPx = getLayout().cellSize * PUSH_MAX_FRAC;
+        pushVecX = (dx / speed) * maxPx;
+        pushVecY = (dy / speed) * maxPx;
+    }
+    pushLastUpdate = animNow();
+}
+
+export function clearPush() {
+    pushActive = new Set();
+    pushVecX = 0; pushVecY = 0;
+    pushLastUpdate = -1e9;
+}
+
+function animatePush() {
+    if (blockRefs.size === 0) return;
+    const fresh = (animNow() - pushLastUpdate) <= PUSH_HOLD_MS;
+    for (const [key, ref] of blockRefs) {
+        const on = fresh && pushActive.has(key);
+        const tx = on ? pushVecX : 0;
+        const ty = on ? pushVecY : 0;
+        ref.ox += (tx - ref.ox) * PUSH_EASE;
+        ref.oy += (ty - ref.oy) * PUSH_EASE;
+        if (Math.abs(ref.ox) < 0.05) ref.ox = 0;
+        if (Math.abs(ref.oy) < 0.05) ref.oy = 0;
+        ref.gfx.x = ref.baseX + ref.ox;
+        ref.gfx.y = ref.baseY + ref.oy;
+    }
+}
+
+// ---------------- ФОНОВАЯ ПОДСВЕТКА БЛОКОВ ПРИ БЕЗДЕЙСТВИИ ----------------
+// Если игрок ~3 c ничего не делает, случайные установленные блоки заливаются
+// очень-очень прозрачной белой маской: появляется мгновенно и плавно гаснет
+// за 2 секунды. Новые блики появляются через случайный интервал 500–2000 мс,
+// не дожидаясь, пока погаснет предыдущий — получается мерцание «водной глади».
+const IDLE_DELAY_MS = 3000;         // сколько бездействовать до старта
+const GLINT_PEAK_ALPHA = 0.30;      // пиковая яркость маски (втрое ярче прежнего)
+const GLINT_RISE_MS = 180;          // плавный вход (0 → 30% пика)
+const GLINT_RISE_FRACTION = 0.3;    // после 30% роста — мгновенно к максимуму
+const GLINT_FADE_MS = 4000;         // затухание — 4 секунды
+const GLINT_SPAWN_MIN_MS = 500;     // интервал между появлениями (минимум)
+const GLINT_SPAWN_MAX_MS = 5000;    // интервал между появлениями (максимум)
+
+let lastActivityTime = 0;
+let glintNextSpawn = 0;
+const idleGlints = [];             // { gfx, key, startTime }
+
+function destroyGlint(g) {
+    if (g.gfx.parent) g.gfx.parent.removeChild(g.gfx);
+    if (!g.gfx.destroyed) g.gfx.destroy();
+}
+
+// Отметить любое действие игрока: гасим блики и сбрасываем таймер бездействия.
+export function noteActivity() {
+    lastActivityTime = animNow();
+    for (const g of idleGlints) destroyGlint(g);
+    idleGlints.length = 0;
+    glintNextSpawn = 0;
+}
+
+// Один блик: весь блок заливается едва заметной белой маской. Появление —
+// мгновенное (alpha сразу = GLINT_PEAK_ALPHA), затем линейное убывание.
+function spawnGlint() {
+    const allKeys = [];
+    for (const k of blockRefs.keys()) allKeys.push(k);
+    if (allKeys.length === 0) return;
+
+    // не накладываем второй блик на блок, который уже подсвечен
+    const busy = new Set(idleGlints.map(g => g.key));
+    const free = allKeys.filter(k => !busy.has(k));
+    const pool = free.length ? free : allKeys;
+    const key = pool[Math.floor(Math.random() * pool.length)];
+
+    const comma = key.indexOf(',');
+    const c = parseInt(key.slice(0, comma), 10);
+    const r = parseInt(key.slice(comma + 1), 10);
+    const l = getLayout();
+    const size = l.cellSize - 4;
+    const { x, y } = cellToPixel(c, r);
+    const radius = Math.max(3, size * 0.16);
+
+    const g = new Graphics();
+    g.roundRect(x + 2, y + 2, size, size, radius);
+    g.fill({ color: 0xffffff, alpha: 1 });
+    g.alpha = 0;                   // стартует с нуля, растёт плавно
+    effectsLayer.addChild(g);
+    idleGlints.push({ gfx: g, key, startTime: animNow() });
+}
+
+function animateIdleShimmer() {
+    const now = animNow();
+
+    // Жизненный цикл блика: плавный вход 0→30% пика (GLINT_RISE_MS), затем
+    // мгновенный скачок до 100%, затем линейное затухание (GLINT_FADE_MS).
+    const life = GLINT_RISE_MS + GLINT_FADE_MS;
+    for (let i = idleGlints.length - 1; i >= 0; i--) {
+        const g = idleGlints[i];
+        const el = now - g.startTime;
+        if (el >= life) {
+            destroyGlint(g);
+            idleGlints.splice(i, 1);
+            continue;
+        }
+        let a;
+        if (el < GLINT_RISE_MS) {
+            const u = el / GLINT_RISE_MS;
+            a = GLINT_PEAK_ALPHA * GLINT_RISE_FRACTION * (u * u);   // плавный старт до 30%
+        } else {
+            const d = (el - GLINT_RISE_MS) / GLINT_FADE_MS;         // 0..1
+            a = GLINT_PEAK_ALPHA * (1 - d);                         // мгновенно к максимуму, затем спад
+        }
+        g.gfx.alpha = a;
+    }
+
+    if (now - lastActivityTime < IDLE_DELAY_MS) return;   // игрок активен
+    if (blockRefs.size === 0) return;                     // нечего подсвечивать
+    if (now < glintNextSpawn) return;
+
+    spawnGlint();
+    glintNextSpawn = now + GLINT_SPAWN_MIN_MS + Math.random() * (GLINT_SPAWN_MAX_MS - GLINT_SPAWN_MIN_MS);
+}
+
 export function drawBoard() {
     boardLayer.removeChildren();
+    blockRefs.clear();
     const l = getLayout();
     const grid = getGrid();
     const theme = getCurrentTheme();
@@ -653,6 +809,7 @@ export function drawBoard() {
 
             drawBlock(block, x + 2, y + 2, blockSize, color, theme);
             boardLayer.addChild(block);
+            registerBlockRef(`${c},${r}`, block);
         }
     }
 }
@@ -663,7 +820,7 @@ export function drawBoard() {
 // Пока идёт анимация, клетки поставленной фигуры не рисуются обычным полем
 // (suppressedCells) — иначе уменьшающийся блок «просвечивал» бы сквозь накладку.
 const PLACE_FX_DURATION = 500;     // мс — сжатие + рост (полсекунды)
-const PLACE_FX_MIN_SCALE = 0.65;   // до какого размера сжимаются блоки (65%)
+const PLACE_FX_MIN_SCALE = 0.78;   // до какого размера сжимаются блоки (78%)
 const PLACE_FX_SHRINK_AT = 0.35;   // доля времени на сжатие (остальное — рост)
 const PLACE_FX_INSET = 2;          // тот же отступ, что у блоков на поле
 

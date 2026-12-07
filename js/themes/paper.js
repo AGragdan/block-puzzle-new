@@ -35,10 +35,10 @@ export const paperTheme = {
         line:    { color: 0xffffff, alpha: 0.45, blockColor: 0xffe066, blockAlpha: 0.6 },
     },
 
-    // Панель HUD — тот же цвет, что игровое поле; рамка синяя
+    // Панель HUD — чуть темнее игрового поля (для глубины/читаемости); рамка синяя
     ui: {
-        panelTop: 0xC9E2F3,
-        panelBottom: 0xC9E2F3,
+        panelTop: 0xB8D9EF,
+        panelBottom: 0xB8D9EF,
         rim: 0x5C97BE,
         inner: 0xEAF6FE,
         gold: 0xE0A21A,
