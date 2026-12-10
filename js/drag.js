@@ -1,8 +1,8 @@
 import { Graphics } from '../libs/pixi.min.mjs';
-import { app, queueLayer, drawHighlight, clearHighlight, getShapeColor, getCellColor, drawQueue, flashQueueInvalid, shrinkGrowPlacedShape, setPushTarget, clearPush } from './render.js';
+import { app, queueLayer, drawHighlight, clearHighlight, getShapeColor, getCellColor, drawQueue, flashQueueInvalid, shrinkGrowPlacedShape, setPushTarget, clearPush, drawHammer } from './render.js';
 import { getLayout, pixelToCell, cellToPixel, BOARD_SIZE, QUEUE_SLOTS } from './layout.js';
 import { getAt, removeAt, getQueue, replaceWithHammer } from './pieces.js';
-import { getCell, setCell, findFullLines, clearLines, awardPoints, wouldClearLines, getHasHammer, setHasHammer, isGameStuck, clearArea3x3, getComboLines, isShapeLocked } from './core.js';
+import { getCell, setCell, findFullLines, clearLines, awardPoints, calcPlacementScore, wouldClearLines, getHasHammer, setHasHammer, isGameStuck, clearArea3x3, getComboLines, isShapeLocked } from './core.js';
 import { blockDie, floatText, addTextToQueue, flashCells, screenShake, screenFlash, burstParticles, shockwave, getTagIconTier } from './effects.js';
 import { fxRays, fxConfetti, fxVignette } from './fx.js';
 import { getCurrentTheme } from './theme.js';
@@ -31,6 +31,7 @@ let dragging = false;
 let returning = false;
 let dragIndex = -1;
 let dragShape = null;
+let dragGen = 0;   // «поколение» перетаскивания — защита отложенного abort от нового драга
 
 let ghostScale = 1;
 let ghostTargetScale = 1;
@@ -92,12 +93,7 @@ function createGhost(shape, cellSize, color) {
             }
         }
         const size = cellSize * 3;
-        g.roundRect(size * 0.4, size * 0.3, size * 0.2, size * 0.6, size * 0.1);
-        g.fill(0x8B4513);
-        g.roundRect(size * 0.1, size * 0.1, size * 0.8, size * 0.3, size * 0.1);
-        g.fill(0xffaa00);
-        g.roundRect(size * 0.15, size * 0.12, size * 0.7, size * 0.08, size * 0.04);
-        g.fill({ color: 0xffffff, alpha: 0.5 });
+        drawHammer(g, 0, 0, size);
     } else {
         for (const [c, r] of shape.cells) {
             g.roundRect(c * cellSize + 2, r * cellSize + 2, cellSize - 4, cellSize - 4, 6);
@@ -286,6 +282,26 @@ function animateReturn(onDone) {
     requestAnimationFrame(tick);
 }
 
+// Страховка: если перетаскивание «потеряло» pointerup/pointercancel (палец ушёл
+// за пределы канваса или жест отменён системой) — корректно возвращаем фигуру в слот.
+function abortDragToSlot() {
+    if (!dragging) return;
+    dragging = false;
+    rising = false;
+    clearPush();
+    clearHighlight();
+    if (!ghost) { dragIndex = -1; dragShape = null; return; }
+    animateReturn(() => {
+        if (ghost) {
+            if (ghost.parent) ghost.parent.removeChild(ghost);
+            if (!ghost.destroyed) ghost.destroy();
+        }
+        ghost = null;
+        dragIndex = -1;
+        dragShape = null;
+    });
+}
+
 function startRise() {
     if (!ghost || !dragShape) return;
     rising = true;
@@ -361,6 +377,7 @@ export function initDrag(onPlaced) {
         }
 
         dragging = true;
+        dragGen++;
         dragIndex = index;
         dragShape = shape;
         pointerX = e.global.x;
@@ -528,6 +545,10 @@ export function initDrag(onPlaced) {
             const anyPrize = isPrizeModeActive() || isFloraModeActive();
             const chestCells = colorsBefore.filter(cell => cell.val === CHEST_VALUE);
 
+            // Базовая сумма за установку считается ПО МОМЕНТУ установки — до уборки
+            // линий — и не зависит от того, что линии потом убираются.
+            const placementInfo = calcPlacementScore(placedCells);
+
             let removedCount = 0;
             if (lineCount > 0) {
                 const removed = clearLines(rows, cols);
@@ -545,6 +566,7 @@ export function initDrag(onPlaced) {
             const result = awardPoints(placedCells, lineCount, removedCount, tagMultiplier, {
                 noCombo: anyPrize,
                 fixedPoints: anyPrize ? PRIZE_MOVE_POINTS : undefined,
+                placement: placementInfo,
             });
 
             if (lineCount > 0) {
@@ -581,7 +603,7 @@ export function initDrag(onPlaced) {
             // Та же сумма маленькой меткой у счёта: игрок видит, что всплывшее
             // число на поле прибавляется именно к счёту (появляется и «утекает»).
             if (tagIcon) {
-                showScoreGain(result.gained, getTagIconTier(result.tagMultiplier));
+                showScoreGain(result.base, getTagIconTier(result.tagMultiplier));
             }
 
             // В призовой/цветочной игре ценников у фигур нет — по-клеточные «+N» не рисуем.
@@ -597,21 +619,26 @@ export function initDrag(onPlaced) {
                 }
             }
 
-            // Сумма за ход: если у фигуры ценник с пальцем — рисуем и его
-            floatText(floatX, floatY, `+${result.gained}`, getCurrentTheme().floatColor, 0.85, 1, tagIcon);
+            // Сумма за установку = только база (без бонуса цепочки — он показан
+            // отдельной надписью СУПЕР/МЕГА+…). Если ценник с пальцем — рисуем его.
+            floatText(floatX, floatY, `+${result.base}`, getCurrentTheme().floatColor, 0.85, 1, tagIcon);
 
             let textDelay = 400;
             if (result.comboActive) {
-                const isMultiLine = lineCount > 1;
-                const word = isMultiLine ? 'КОМБО' : result.comboText;
+                // Базовую надпись ЛИНИЯ/КОМБО показываем только в начале цепочки,
+                // до спецпризов (comboLines < 3); множитель не пишем.
+                if (result.comboLines < 3) {
+                    const isMultiLine = lineCount > 1;
+                    const word = isMultiLine ? 'КОМБО' : result.comboText;
 
-                addTextToQueue(
-                    `${word}! Х${result.multiplier}`,
-                    getCurrentTheme().floatColor,
-                    'line',
-                    textDelay
-                );
-                textDelay += 400;
+                    addTextToQueue(
+                        `${word}!`,
+                        getCurrentTheme().floatColor,
+                        'line',
+                        textDelay
+                    );
+                    textDelay += 400;
+                }
 
                 if (result.specialActive) {
                     let specialColor = 0x00BFFF;
@@ -739,4 +766,24 @@ export function initDrag(onPlaced) {
             });
         }
     });
+
+    // Страховка от «потерянного» pointerup/pointercancel (палец ушёл за пределы
+    // канваса / жест отменён системой). Ждём кадр, чтобы Pixi успел обработать
+    // обычное отпускание (постановка/возврат); если перетаскивание всё ещё активно
+    // И это то же перетаскивание — возвращаем фигуру в слот.
+    const armLostUpAbort = (e, force) => {
+        const gen = dragGen;
+        let outside = !!force;
+        if (!outside && e) {
+            const r = app.canvas.getBoundingClientRect();
+            outside = e.clientX < r.left || e.clientX > r.right
+                || e.clientY < r.top || e.clientY > r.bottom;
+        }
+        if (!outside) return;   // внутри канваса отпускание обрабатывает Pixi
+        setTimeout(() => {
+            if (dragging && dragGen === gen) abortDragToSlot();
+        }, 60);
+    };
+    window.addEventListener('pointerup', (e) => armLostUpAbort(e, false), { passive: true });
+    window.addEventListener('pointercancel', (e) => armLostUpAbort(e, true), { passive: true });
 }

@@ -1,0 +1,1 @@
+['blockPuzzleBest', 'blockPuzzleIntroDone'].forEach(k => localStorage.removeItem(k));

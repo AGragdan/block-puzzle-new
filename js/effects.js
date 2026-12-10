@@ -371,10 +371,48 @@ function getSolidIcon(char, size, color) {
     return item;
 }
 
-// Спрайт сплошного значка, отзеркаленный по горизонтали
-// (пальцы смотрят на число, большой палец остаётся вверх).
+// Цветной эмодзи 👍 (готовый, «как в соцсетях») — рендерим СИСТЕМНЫМ цветным
+// эмодзи-шрифтом в canvas и используем как текстуру. Без перекраски.
+const thumbsEmojiCache = new Map();
+
+function getThumbsEmojiTexture(size) {
+    const res = Math.min(2, window.devicePixelRatio || 1);
+    const key = `${Math.round(size)}|${res}`;
+    const cached = thumbsEmojiCache.get(key);
+    if (cached) return cached;
+
+    const px = Math.max(16, Math.ceil(size * res));
+    const canvas = document.createElement('canvas');
+    canvas.width = px;
+    canvas.height = px;
+    const ctx = canvas.getContext('2d');
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    // Segoe UI Emoji (Windows), Apple Color Emoji (macOS), Noto Color Emoji (Android).
+    ctx.font = `${Math.round(px * 0.92)}px "Segoe UI Emoji","Apple Color Emoji","Noto Color Emoji","Twemoji Mozilla",sans-serif`;
+    ctx.fillText('👍', px / 2, px / 2);
+
+    const texture = new Texture({ source: new CanvasSource({ resource: canvas }) });
+    const item = { texture, scale: size / px };
+    thumbsEmojiCache.set(key, item);
+    return item;
+}
+
+function makeThumbsSprite(size) {
+    const item = getThumbsEmojiTexture(size);
+    const sprite = new Sprite(item.texture);
+    sprite.anchor.set(0.5);
+    sprite.scale.set(item.scale);
+    sprite.__solidIcon = true;   // текстура в кеше — при удалении спрайта её не трогаем
+    return sprite;
+}
+
+// Иконка-значок (👍 или глиф). Возвращает отображаемый объект с центром в (0,0);
+// для 👍 — нарисованный силуэт, для прочих символов — спрайт глифа NotoEmoji.
 // Экспортируется: такую же иконку рисует метка «+N 👍» у счёта (js/ui.js).
 export function makeIconSprite(char, size, color) {
+    if (char === '👍') return makeThumbsSprite(size);
+
     const item = getSolidIcon(char, size, color);
     const sprite = new Sprite(item.texture);
     sprite.anchor.set(0.5);
@@ -435,7 +473,6 @@ export function floatText(x, y, text, color = 0xffffff, sizeScale = 0.85, riseSc
 
     if (icon) {
         const char = icon.char || icon;
-        const tier = iconTier;
 
         const iconSize = fontSize * 0.9;
         const gap = fontSize * 0.14;
@@ -446,27 +483,13 @@ export function floatText(x, y, text, color = 0xffffff, sizeScale = 0.85, riseSc
 
         const iconX = totalWidth / 2 - iconSize / 2;
 
-        // Мягкая тень под значком (как dropShadow у числа)
-        const iconShadow = makeIconSprite(char, iconSize, 0x000000);
-        iconShadow.x = iconX + iconSize * 0.08;
-        iconShadow.y = iconSize * 0.1;
-        iconShadow.alpha = 0.35;
-
-        // Контур: тот же сплошной силуэт, чуть крупнее и в тёмном оттенке тира
-        const iconRim = makeIconSprite(char, iconSize, tier.rim);
-        iconRim.x = iconX;
-        iconRim.scale.x *= 1.18;
-        iconRim.scale.y *= 1.18;
-
-        // Заливка цветом тира
-        const iconFill = makeIconSprite(char, iconSize, tier.fill);
-        iconFill.x = iconX;
+        // Готовый цветной эмодзи (обычный жёлтый 👍) — без перекраски и слоёв.
+        const iconSprite = makeIconSprite(char, iconSize, 0);
+        iconSprite.x = iconX;
 
         node = new Container();
         node.addChild(t);
-        node.addChild(iconShadow);
-        node.addChild(iconRim);
-        node.addChild(iconFill);
+        node.addChild(iconSprite);
     }
 
     node.x = x;

@@ -27,6 +27,7 @@ export const waveLayer = new Container();
 export const effectsLayer = new Container();
 export const floatLayer = new Container();
 export const queueLayer = new Container();
+const hammerLayer = new Container();   // «бегущий» пунктир вокруг 3×3 при перетаскивании молотка
 
 const shapeContainers = new Map();
 
@@ -44,12 +45,14 @@ export async function initRender() {
     app.stage.addChild(boardLayer);
     app.stage.addChild(highlightLayer);
     app.stage.addChild(waveLayer);
+    app.stage.addChild(hammerLayer);
     app.stage.addChild(effectsLayer);
     app.stage.addChild(floatLayer);
     app.stage.addChild(queueLayer);
     app.ticker.add(animateQueue);
     app.ticker.add(animatePlaceFx);
     app.ticker.add(updateLineWave);
+    app.ticker.add(updateHammerAnts);
     app.ticker.add(animatePush);
     app.ticker.add(animateIdleShimmer);
 
@@ -192,13 +195,71 @@ function drawBlock(gfx, x, y, size, color, theme) {
     }
 }
 
+// Молоток в стиле эмодзи 🔨: деревянная ручка + металлическая голова с бликом,
+// муфтой и звёздочкой-блеском. color — акцентное кольцо-обмотка на ручке.
 export function drawHammer(gfx, x, y, size, color = 0xffaa00) {
-    gfx.roundRect(x + size * 0.4, y + size * 0.3, size * 0.2, size * 0.6, size * 0.1);
-    gfx.fill(0x8B4513);
-    gfx.roundRect(x + size * 0.1, y + size * 0.1, size * 0.8, size * 0.3, size * 0.1);
+    const s = size;
+
+    // ---- Ручка (дерево) ----
+    const hw = s * 0.16;
+    const hx = x + s * 0.42;
+    const hy = y + s * 0.30;
+    const hh = s * 0.62;
+    const hr = Math.max(2, s * 0.07);
+
+    gfx.roundRect(hx - s * 0.02, hy - s * 0.02, hw + s * 0.04, hh + s * 0.04, hr + s * 0.01);
+    gfx.fill(0x5A3A21);                                       // тёмный контур
+    gfx.roundRect(hx, hy, hw, hh, hr);
+    gfx.fill(0xC0874A);                                       // дерево
+    gfx.roundRect(hx + hw * 0.16, hy + hr, hw * 0.26, hh - hr * 2, hw * 0.12);
+    gfx.fill({ color: 0xE8BE8C, alpha: 0.9 });                // блик
+    gfx.roundRect(hx + hw * 0.66, hy + hr, hw * 0.22, hh - hr * 2, hw * 0.10);
+    gfx.fill({ color: 0x8A5A2C, alpha: 0.6 });                // тень
+    // цветное кольцо-обмотка (акцент)
+    gfx.roundRect(hx - s * 0.015, hy + hh * 0.62, hw + s * 0.03, s * 0.075, s * 0.03);
     gfx.fill(color);
-    gfx.roundRect(x + size * 0.15, y + size * 0.12, size * 0.7, size * 0.08, size * 0.04);
-    gfx.fill({ color: 0xffffff, alpha: 0.5 });
+    gfx.roundRect(hx - s * 0.015, hy + hh * 0.62, hw + s * 0.03, s * 0.028, s * 0.02);
+    gfx.fill({ color: 0xffffff, alpha: 0.28 });
+
+    // ---- Голова и муфта (металл) ----
+    const mw = s * 0.78;
+    const mh = s * 0.33;
+    const mx = x + s * 0.11;
+    const my = y + s * 0.09;
+    const mr = Math.max(3, s * 0.09);
+
+    // муфта на стыке
+    gfx.roundRect(hx - s * 0.02, my + mh - s * 0.02, hw + s * 0.04, s * 0.10, s * 0.035);
+    gfx.fill(0x9AA6B2);
+    gfx.roundRect(hx - s * 0.02, my + mh - s * 0.02, hw + s * 0.04, s * 0.035, s * 0.02);
+    gfx.fill({ color: 0xffffff, alpha: 0.4 });
+
+    gfx.roundRect(mx - s * 0.02, my - s * 0.02, mw + s * 0.04, mh + s * 0.04, mr + s * 0.012);
+    gfx.fill(0x47535F);                                       // контур головы
+    gfx.roundRect(mx, my, mw, mh, mr);
+    gfx.fill(0xC2CBD5);                                       // металл
+    gfx.roundRect(mx + s * 0.03, my + s * 0.03, mw - s * 0.06, mh * 0.30, mr * 0.8);
+    gfx.fill({ color: 0xEDF3F8, alpha: 0.95 });               // верхний блик
+    gfx.roundRect(mx + s * 0.03, my + mh * 0.66, mw - s * 0.06, mh * 0.24, mr * 0.7);
+    gfx.fill({ color: 0x8B97A3, alpha: 0.75 });               // нижняя тень
+    gfx.roundRect(mx + mw * 0.62, my + mh * 0.12, mw * 0.09, mh * 0.70, mr * 0.5);
+    gfx.fill({ color: 0x6E7B88, alpha: 0.30 });               // грань
+
+    // ---- Звёздочка-блеск ----
+    const sx = mx + mw * 0.80;
+    const sy = my + mh * 0.20;
+    const sr = s * 0.05;
+    gfx.poly([
+        sx, sy - sr,
+        sx + sr * 0.45, sy - sr * 0.45,
+        sx + sr, sy,
+        sx + sr * 0.45, sy + sr * 0.45,
+        sx, sy + sr,
+        sx - sr * 0.45, sy + sr * 0.45,
+        sx - sr, sy,
+        sx - sr * 0.45, sy - sr * 0.45,
+    ]);
+    gfx.fill({ color: 0xffffff, alpha: 0.95 });
 }
 
 function getSlotTarget(index) {
@@ -1003,28 +1064,159 @@ function updateLineWave() {
     }
 }
 
+// ---------------- МОЛОТОК: «бегущий» жирный пунктир вокруг выделения 3×3 ----------------
+const HAMMER_ANTS = { gfx: null, rect: null, active: false };
+const HAMMER_ANT_COLOR = 0x000000;   // чёрный пунктир
+const HAMMER_ANT_SPEED = 0.035;      // px/мс — скорость «пробега» по кругу
+const HAMMER_GREY = 0x9AA0A6;        // серый для блоков внутри зоны молотка
+const HAMMER_GREY_ALPHA = 0.85;
+
+// Точки периметра прямоугольника со скруглёнными углами (шаг sample) с
+// накопленной длиной — для равномерной укладки пунктира по всему контуру.
+function perimeterPoints(x, y, w, h, rr, step) {
+    const r = Math.max(0, Math.min(rr, w / 2, h / 2));
+    const pts = [];
+    let acc = 0;
+    const push = (px, py) => {
+        if (pts.length) {
+            const p = pts[pts.length - 1];
+            acc += Math.hypot(px - p.x, py - p.y);
+        }
+        pts.push({ x: px, y: py, len: acc });
+    };
+    const seg = (x1, y1, x2, y2) => {
+        const d = Math.hypot(x2 - x1, y2 - y1);
+        const n = Math.max(1, Math.ceil(d / step));
+        for (let i = 1; i <= n; i++) push(x1 + (x2 - x1) * i / n, y1 + (y2 - y1) * i / n);
+    };
+    const arc = (cx, cy, rad, a0, a1) => {
+        const d = Math.abs(a1 - a0) * rad;
+        const n = Math.max(2, Math.ceil(d / step));
+        for (let i = 1; i <= n; i++) {
+            const a = a0 + (a1 - a0) * i / n;
+            push(cx + Math.cos(a) * rad, cy + Math.sin(a) * rad);
+        }
+    };
+
+    push(x + r, y);                                  // старт: верх, после верх-левого угла
+    seg(x + r, y, x + w - r, y);                     // верх
+    arc(x + w - r, y + r, r, -Math.PI / 2, 0);       // верх-правый угол
+    seg(x + w, y + r, x + w, y + h - r);             // право
+    arc(x + w - r, y + h - r, r, 0, Math.PI / 2);    // низ-правый угол
+    seg(x + w - r, y + h, x + r, y + h);             // низ
+    arc(x + r, y + h - r, r, Math.PI / 2, Math.PI);  // низ-левый угол
+    seg(x, y + h - r, x, y + r);                     // лево
+    arc(x + r, y + r, r, Math.PI, Math.PI * 1.5);    // верх-левый угол
+
+    return { pts, total: acc };
+}
+
+// Укладывает пунктир вдоль периметра: штрихи dash, промежутки gap, сдвиг phase.
+function drawDashesAlong(gfx, pts, dash, gap, phase, total) {
+    const P = dash + gap;
+    const firstK = Math.floor((0 - phase) / P) - 1;
+    const lastK = Math.ceil((total - phase) / P) + 1;
+    for (let k = firstK; k <= lastK; k++) {
+        const gs = k * P + phase;
+        const a = Math.max(gs, 0);
+        const b = Math.min(gs + dash, total);
+        if (b <= a) continue;
+        let started = false;
+        for (let i = 1; i < pts.length; i++) {
+            const p0 = pts[i - 1], p1 = pts[i];
+            if (p1.len <= a) continue;
+            if (p0.len >= b) break;
+            const sa = Math.max(a, p0.len);
+            const sb = Math.min(b, p1.len);
+            if (sb <= sa) continue;
+            const segLen = (p1.len - p0.len) || 1;
+            const t0 = (sa - p0.len) / segLen;
+            const t1 = (sb - p0.len) / segLen;
+            const x0 = p0.x + (p1.x - p0.x) * t0, y0 = p0.y + (p1.y - p0.y) * t0;
+            const x1 = p0.x + (p1.x - p0.x) * t1, y1 = p0.y + (p1.y - p0.y) * t1;
+            if (!started) { gfx.moveTo(x0, y0); started = true; }
+            gfx.lineTo(x1, y1);
+        }
+    }
+}
+
+// Задать/обновить прямоугольник выделения молотка (центр — клетка cx,cy).
+function showHammerAnts(cx, cy) {
+    const l = getLayout();
+    const minC = Math.max(0, cx - 1), maxC = Math.min(BOARD_SIZE - 1, cx + 1);
+    const minR = Math.max(0, cy - 1), maxR = Math.min(BOARD_SIZE - 1, cy + 1);
+    if (minC > maxC || minR > maxR) return;
+    const cell = l.cellSize;
+    // Скругление углов «как у блока»: берём из темы (доля → в пиксели; 0 у neon).
+    const theme = getCurrentTheme();
+    let rr = (theme.block && theme.block.cornerRadius !== undefined) ? theme.block.cornerRadius : 6;
+    if (rr <= 0.5) rr = (cell - 4) * rr;
+    HAMMER_ANTS.rect = {
+        x: l.boardX + minC * cell + 2,
+        y: l.boardY + minR * cell + 2,
+        w: (maxC - minC + 1) * cell - 4,
+        h: (maxR - minR + 1) * cell - 4,
+        rr,
+    };
+    if (!HAMMER_ANTS.gfx) {
+        HAMMER_ANTS.gfx = new Graphics();
+        hammerLayer.addChild(HAMMER_ANTS.gfx);
+    }
+    HAMMER_ANTS.active = true;
+}
+
+function clearHammerAnts() {
+    const A = HAMMER_ANTS;
+    if (!A.active && !A.gfx) return;
+    A.active = false;
+    if (A.gfx) A.gfx.clear();
+}
+
+function updateHammerAnts() {
+    const A = HAMMER_ANTS;
+    if (!A.active || !A.gfx || !A.rect) return;
+    const cell = getLayout().cellSize;
+    const r = A.rect;
+    const dash = Math.max(14, cell * 0.36);            // длина штриха (×2)
+    const gap = dash;                                  // промежуток = длине штриха
+    const width = Math.max(2.5, cell * 0.13 * 0.7);    // толщина −30%
+    const phase = (animNow() * HAMMER_ANT_SPEED) % (dash + gap);
+
+    const { pts, total } = perimeterPoints(r.x, r.y, r.w, r.h, r.rr || 0, Math.max(2, cell * 0.06));
+
+    A.gfx.clear();
+    drawDashesAlong(A.gfx, pts, dash, gap, phase, total);
+    // Прямые торцы: визуальная длина штриха = dash, промежуток = gap (= dash).
+    A.gfx.stroke({ color: HAMMER_ANT_COLOR, width, alpha: 0.97, cap: 'butt', join: 'round' });
+}
+
 export function drawHighlight(shape, col, row, mode, lines) {
     highlightLayer.removeChildren();
-    if (!shape) { clearLineWave(); return; }
+    if (!shape) { clearLineWave(); clearHammerAnts(); return; }
     const l = getLayout();
     const theme = getCurrentTheme();
 
     if (shape.isHammer) {
         clearLineWave();
+        const grid = getGrid();
         for (let r = -1; r <= 1; r++) {
             for (let c = -1; c <= 1; c++) {
                 const cc = col + c;
                 const rr = row + r;
                 if (cc < 0 || cc >= BOARD_SIZE || rr < 0 || rr >= BOARD_SIZE) continue;
+                if (grid[rr][cc] === 0) continue;   // пустые клетки не серым
                 const { x, y } = cellToPixel(cc, rr);
                 const g = new Graphics();
                 g.roundRect(x + 2, y + 2, l.cellSize - 4, l.cellSize - 4, 6);
-                g.fill({ color: 0xffaa00, alpha: 0.5 });
+                g.fill({ color: HAMMER_GREY, alpha: HAMMER_GREY_ALPHA });
                 highlightLayer.addChild(g);
             }
         }
+        showHammerAnts(col, row);
         return;
     }
+
+    clearHammerAnts();
 
     let hl;
     if (mode === 'line') hl = theme.highlight.line;
@@ -1090,4 +1282,5 @@ export function drawHighlight(shape, col, row, mode, lines) {
 export function clearHighlight() {
     highlightLayer.removeChildren();
     clearLineWave();
+    clearHammerAnts();
 }

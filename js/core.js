@@ -32,33 +32,37 @@ const NEIGHBORS = [
     [-1, 1], [0, 1], [1, 1],
 ];
 
+// Оценка установки: поставленные блоки + все занятые соседи (8 направлений).
+// score = число учтённых клеток; очки за установку = score × ценник фигуры.
+// Вызывается ДО уборки линий: базовая сумма не зависит от того, что линии убираются.
 export function calcPlacementScore(cells) {
     const ownCells = new Set();
     for (const [c, r] of cells) ownCells.add(`${c},${r}`);
 
-    const neighborSet = new Set();
-    let base = 0;
+    const counted = new Set();
 
+    // поставленные блоки
+    for (const [c, r] of cells) counted.add(`${c},${r}`);
+
+    // все занятые соседи поставленных блоков
     for (const [c, r] of cells) {
-        base += 1;
         for (const [dc, dr] of NEIGHBORS) {
             const nc = c + dc;
             const nr = r + dr;
             if (nc < 0 || nc >= BOARD_SIZE || nr < 0 || nr >= BOARD_SIZE) continue;
             const key = `${nc},${nr}`;
             if (ownCells.has(key)) continue;
-            if (grid[nr][nc] !== 0) neighborSet.add(key);
+            if (grid[nr][nc] !== 0) counted.add(key);
         }
     }
 
     const allCells = [];
-    for (const [c, r] of cells) allCells.push({ col: c, row: r });
-    for (const key of neighborSet) {
+    for (const key of counted) {
         const [c, r] = key.split(',').map(Number);
         allCells.push({ col: c, row: r });
     }
 
-    return { score: base + neighborSet.size, cells: allCells };
+    return { score: counted.size, cells: allCells };
 }
 
 export function findFullLines() {
@@ -235,10 +239,11 @@ export function awardPoints(cellsToPlace, linesCleared, removedCount, tagMultipl
     const noCombo = !!options.noCombo;      // призовая игра: бонусные цепочки не действуют
     // Фиксированные очки за ход (призовая игра): заменяют обычную формулу.
     const fixed = typeof options.fixedPoints === 'number' ? options.fixedPoints : null;
-    const placement = calcPlacementScore(cellsToPlace);
-    // Ценник фигуры умножает только обычные (не комбо) очки за установку
+    // Базовая сумма за установку: можно передать заранее посчитанную (до уборки линий).
+    const placement = options.placement || calcPlacementScore(cellsToPlace);
+    // Стоимость фигуры (ценник) умножает число учтённых клеток (поставленные + соседи).
     const mult = noCombo ? 1 : tagMultiplier;
-    const base = fixed !== null ? fixed : (placement.score + removedCount) * mult;
+    const base = fixed !== null ? fixed : placement.score * mult;
     const scoredCells = placement.cells;
 
     let multiplier = 1;
@@ -258,7 +263,7 @@ export function awardPoints(cellsToPlace, linesCleared, removedCount, tagMultipl
         comboActive = true;
 
         comboText = comboLines === linesCleared ? 'ЛИНИЯ' : 'КОМБО';
-        bonusPoints = 10 * (comboLines - 1);
+        // Бонус «за факт комбо» (+10×(n−1)) отменён — остаются только бонусы СУПЕР+.
 
         if (comboLines >= 3) {
             const index = Math.min(comboLines - 3, SPECIAL_REWARDS.length - 1);
@@ -271,7 +276,9 @@ export function awardPoints(cellsToPlace, linesCleared, removedCount, tagMultipl
         comboLines = 0;
     }
 
-    const gained = base * multiplier + bonusPoints + specialPoints;
+    // Обычная игра: итог = базовая сумма за установку + бонусы цепочки (СУПЕР+).
+    // Множитель комбо и бонус «за факт комбо» не начисляются.
+    const gained = base + specialPoints;
 
     totalScore += gained;
     let newRecord = false;
@@ -305,7 +312,7 @@ export function awardPoints(cellsToPlace, linesCleared, removedCount, tagMultipl
 }
 
 // ---------------- МОЛОТОК ----------------
-let hasHammer = false;
+let hasHammer = true;   // молоток доступен с самого начала игры
 
 export function getHasHammer() { return hasHammer; }
 export function setHasHammer(value) { hasHammer = value; }
@@ -348,7 +355,7 @@ export function isGameOver(queue) {
 export function resetGame() {
     totalScore = 0;
     comboLines = 0;
-    hasHammer = false;
+    hasHammer = true;   // новая игра начинается с молотком
     initBoard();
     sessionStartBest = bestScore;
     recordNotified = false;

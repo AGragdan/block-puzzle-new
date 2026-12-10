@@ -1,5 +1,5 @@
 import { Container, Text, Graphics, FillGradient } from '../libs/pixi.min.mjs';
-import { app, floatLayer } from './render.js';
+import { app, floatLayer, drawHammer } from './render.js';
 import { getLayout } from './layout.js';
 import { getCurrentTheme } from './theme.js';
 import { getTotalScore, getBestScore, getHasHammer, getComboLines, SPECIAL_REWARDS } from './core.js';
@@ -508,12 +508,7 @@ export function animateHammerToPanel() {
     const big = new Container();
     const bigSize = l.cellSize * 3.5;
     const g = new Graphics();
-    g.roundRect(bigSize * 0.4, bigSize * 0.3, bigSize * 0.2, bigSize * 0.6, bigSize * 0.1);
-    g.fill(0x8B4513);
-    g.roundRect(bigSize * 0.1, bigSize * 0.1, bigSize * 0.8, bigSize * 0.3, bigSize * 0.1);
-    g.fill(0xffaa00);
-    g.roundRect(bigSize * 0.15, bigSize * 0.12, bigSize * 0.7, bigSize * 0.08, bigSize * 0.04);
-    g.fill({ color: 0xffffff, alpha: 0.5 });
+    drawHammer(g, 0, 0, bigSize);
     big.addChild(g);
 
     big.pivot.set(bigSize / 2, bigSize / 2);
@@ -747,12 +742,7 @@ function buildUI() {
     const iconSize = l.cellSize * 0.8;
 
     const hg = new Graphics();
-    hg.roundRect(iconSize * 0.4, iconSize * 0.3, iconSize * 0.2, iconSize * 0.6, iconSize * 0.1);
-    hg.fill(0x8B4513);
-    hg.roundRect(iconSize * 0.1, iconSize * 0.1, iconSize * 0.8, iconSize * 0.3, iconSize * 0.1);
-    hg.fill(0xffaa00);
-    hg.roundRect(iconSize * 0.15, iconSize * 0.12, iconSize * 0.7, iconSize * 0.08, iconSize * 0.04);
-    hg.fill({ color: 0xffffff, alpha: 0.5 });
+    drawHammer(hg, 0, 0, iconSize);
 
     hammerIcon.addChild(hg);
 
@@ -1828,24 +1818,10 @@ export function showScoreGain(amount, tier) {
     // Ширина числа доступна после добавления в контейнер
     const iconX = text.width + gap + iconSize / 2;
 
-    // Тень под значком
-    const iconShadow = makeIconSprite('👍', iconSize, 0x000000);
-    iconShadow.x = iconX + iconSize * 0.08;
-    iconShadow.y = iconSize * 0.1;
-    iconShadow.alpha = 0.35;
-
-    // Контур тира и заливка — как у значков на поле
-    const iconRim = makeIconSprite('👍', iconSize, tier.rim);
-    iconRim.x = iconX;
-    iconRim.scale.x *= 1.18;
-    iconRim.scale.y *= 1.18;
-
-    const iconFill = makeIconSprite('👍', iconSize, tier.fill);
-    iconFill.x = iconX;
-
-    node.addChild(iconShadow);
-    node.addChild(iconRim);
-    node.addChild(iconFill);
+    // Готовый цветной эмодзи (обычный жёлтый 👍), без перекраски и слоёв
+    const iconSprite = makeIconSprite('👍', iconSize, 0);
+    iconSprite.x = iconX;
+    node.addChild(iconSprite);
 
     const labelWidth = text.width + gap + iconSize;
 
