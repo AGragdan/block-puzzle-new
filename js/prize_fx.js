@@ -5,7 +5,8 @@ import { Graphics } from '../libs/pixi.min.mjs';
 import { effectsLayer } from './render.js';
 import { getLayout, cellToPixel, BOARD_SIZE } from './layout.js';
 import { animNow } from './anim_clock.js';
-import { drawGemBlock, drawStarBlock } from './prize_visual.js';
+import { drawGemBlock, drawStarBlock, getStarTint } from './prize_visual.js';
+import { isStar } from './prize_field.js';
 
 const flying = [];
 
@@ -16,13 +17,14 @@ const FADE_FROM = 1.5;        // с — с этого момента гасне�
 
 const DIAG = Math.SQRT1_2;    // cos/sin 45°
 
-export function prizeBlockDie(col, row, color, chest = false) {
+// val — значение клетки: звёзды рисуем звездой (со своим оттенком), остальное — самоцветом.
+export function prizeBlockDie(col, row, color, val = 0) {
     const l = getLayout();
     const { x, y } = cellToPixel(col, row);
     const size = l.cellSize;
 
     const g = new Graphics();
-    if (chest) drawStarBlock(g, 0, 0, size);
+    if (isStar(val)) drawStarBlock(g, 0, 0, size, getStarTint(val));
     else drawGemBlock(g, 0, 0, size, color);
 
     g.pivot.set(size / 2, size / 2);

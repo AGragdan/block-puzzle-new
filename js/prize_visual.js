@@ -1,8 +1,8 @@
-// Внешний вид призовой («праздничной») игры. Модуль без Pixi: рисуем в
+// Внешний вид призовой («звёздной») игры. Модуль без Pixi: рисуем в
 // переданный Graphics, поэтому его можно использовать и в тестах логики.
-import { CHEST_VALUE } from './prize_field.js';
+import { starTintIndex, STAR_TINTS } from './prize_field.js';
 
-// Яркая праздничная палитра блоков-самоцветов.
+// Яркая праздничная палитра блоков-самоцветов (ими игрок закрывает вырезы).
 export const PRIZE_PALETTE = [
     0xFF3D8B, // рубин-роза
     0xFFC93C, // золотой топаз
@@ -16,7 +16,6 @@ export const PRIZE_PALETTE = [
 export const PRIZE_BOARD_BG = 0x2A1145;                                  // тёмно-фиолетовое поле
 export const PRIZE_GRID_COLOR = 0x5B2E96;
 export const PRIZE_BG_GRADIENT = { top: 0x3B1361, bottom: 0x120726 };    // праздничный фон
-export const PRIZE_CHEST_TINT = 0xC98A3C;
 export const PRIZE_GOLD = 0xFFD24A;
 
 let prizeVisualActive = false;
@@ -30,9 +29,14 @@ export function setPrizeVisual(value) {
 }
 
 // Цвет блока по значению клетки: в призовом режиме — своя яркая палитра.
+// Звёзды рисуются отдельно (drawStarBlock), их оттенок — из STAR_TINTS.
 export function getPrizeCellColor(val) {
-    if (val === CHEST_VALUE) return PRIZE_CHEST_TINT;
     return PRIZE_PALETTE[(val - 1) % PRIZE_PALETTE.length] || PRIZE_PALETTE[0];
+}
+
+// Оттенок звезды (у каждой полосы-фигуры свой — на поле читаются фигуры).
+export function getStarTint(val) {
+    return STAR_TINTS[starTintIndex(val)] || PRIZE_GOLD;
 }
 
 // Гранёный «драгоценный камень»: вместо внутренней обводки — фасетки,
@@ -115,9 +119,17 @@ function starPoints(cx, cy, outer, inner) {
     return pts;
 }
 
-// Спецблок: золотой квадратный блок с изображением звезды. Используется для
-// «ценных» клеток в обеих призовых играх (вместо прежней «висящей» звезды).
-export function drawStarBlock(gfx, x, y, size) {
+// Затемнить/осветлить цвет (factor < 1 — темнее).
+function shadeColor(color, factor) {
+    const r = Math.min(255, Math.max(0, Math.round(((color >> 16) & 0xff) * factor)));
+    const g = Math.min(255, Math.max(0, Math.round(((color >> 8) & 0xff) * factor)));
+    const b = Math.min(255, Math.max(0, Math.round((color & 0xff) * factor)));
+    return (r << 16) | (g << 8) | b;
+}
+
+// Спецблок-звезда: золотой квадратный блок с эмблемой-звездой. Цвет тела —
+// оттенок полосы (STAR_TINTS), поэтому группы звёзд читаются как фигуры.
+export function drawStarBlock(gfx, x, y, size, tint = PRIZE_GOLD) {
     const s = size;
     const cx = x + s / 2;
     const cy = y + s / 2;
@@ -127,14 +139,14 @@ export function drawStarBlock(gfx, x, y, size) {
     gfx.roundRect(x + s * 0.04, y + s * 0.07, s, s, r);
     gfx.fill({ color: 0x3A2400, alpha: 0.45 });
 
-    // Тело спецблока — золото
+    // Тело спецблока
     gfx.roundRect(x, y, s, s, r);
-    gfx.fill(PRIZE_GOLD);
+    gfx.fill(tint);
 
     // Внутренняя панель (чуть темнее) — фон под звезду
     const inset = s * 0.12;
     gfx.roundRect(x + inset, y + inset, s - inset * 2, s - inset * 2, Math.max(1, r * 0.7));
-    gfx.fill(0xE0A020);
+    gfx.fill(shadeColor(tint, 0.86));
 
     // Верхний блик панели
     gfx.roundRect(x + inset, y + inset, s - inset * 2, (s - inset * 2) * 0.24, Math.max(1, r * 0.6));
@@ -142,7 +154,7 @@ export function drawStarBlock(gfx, x, y, size) {
 
     // Контур блока
     gfx.roundRect(x, y, s, s, r);
-    gfx.stroke({ color: 0x8A5A00, width: Math.max(1, s * 0.05), alpha: 0.9 });
+    gfx.stroke({ color: shadeColor(tint, 0.55), width: Math.max(1, s * 0.05), alpha: 0.9 });
 
     // Звезда-эмблема (светлая) по центру
     const outer = s * 0.30;
@@ -151,5 +163,5 @@ export function drawStarBlock(gfx, x, y, size) {
     gfx.poly(pts);
     gfx.fill(0xFFF8E1);
     gfx.poly(pts);
-    gfx.stroke({ color: 0x8A5A00, width: Math.max(1, s * 0.02), alpha: 0.55, join: 'round' });
+    gfx.stroke({ color: shadeColor(tint, 0.55), width: Math.max(1, s * 0.02), alpha: 0.55, join: 'round' });
 }

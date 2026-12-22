@@ -4,9 +4,7 @@ import { initBoard, getHasHammer, isGameStuck, loadBestScore, isGameOver, resetG
 import { initQueue, getQueue, replaceWithHammer, resetQueue } from './pieces.js';
 import { initDrag } from './drag.js';
 import { initSound, playGameOver } from './sound.js';
-import { initPrizeMode, stopPrizeGame, isPrizeBusy, startPrizeGame } from './prize_mode.js';
-import { initFloraMode, stopFloraGame, isFloraBusy, startFloraGame } from './prize_flora_mode.js';
-import { resetPrizeProgress } from './prize_state.js';
+import { initPrizeMode, stopPrizeGame, isPrizeModeActive, startPrizeGame } from './prize_mode.js';
 import { 
     initEffects, 
     blockFlickerActive, 
@@ -98,8 +96,6 @@ async function start() {
         showInterstitial(() => {
             hideGameOver();
             stopPrizeGame();        // выходим из призовой игры, если она шла
-            stopFloraGame();        // и из цветочной призовой, если шла
-            resetPrizeProgress();   // прогресс призов сбрасывается на новой игре
             resetGame();
             resetQueue();
             resetPlaceFx();         // сбрасываем незавершённую анимацию установки
@@ -154,12 +150,12 @@ async function start() {
     openStartBonus();
 
     const checkStuck = () => {
-        // Пока массив призовой игры «оседает» или открыт попап входа в приз,
-        // поле ещё меняется — не оцениваем.
-        if (isPrizeBusy() || isFloraBusy() || isPrizeIntroVisible()) return;
+        // Пока открыт попап входа в приз или идёт призовая игра — поле живёт по
+        // своим правилам, обычные проверки (молоток, game over) не применяем.
+        if (isPrizeModeActive() || isPrizeIntroVisible()) return;
 
         const queue = getQueue();
-        if (getHasHammer() && isGameStuck(queue) && !queue[0].isHammer) {
+        if (getHasHammer() && isGameStuck(queue) && queue[0] && !queue[0].isHammer) {
             replaceWithHammer(0);
             drawQueue();
         }
@@ -189,37 +185,19 @@ async function start() {
 
     checkStuck();
 
-    // Призовая игра: после «оседания» массива поле переоцениваем заново
+    // Призовая игра: после выхода в обычный режим поле переоцениваем заново
     // (game over / автоподстановка молотка), поэтому передаём checkStuck.
     initPrizeMode({ onFieldSettled: checkStuck });
-    initFloraMode({ onFieldSettled: checkStuck });
 
-    // Быстрый просмотр призовых игр без долгого комбо:
-    //   index.html?prize=1 — призовая (массив сверху вниз),
-    //   index.html?prize=2 — цветочная (массив справа налево),
-    //   index.html?prize=3 — вулканическая (массив сверху вниз, вулкан).
+    // Быстрый просмотр призовой игры без долгого комбо: index.html?prize=1
     const prizeParam = new URLSearchParams(window.location.search).get('prize');
     if (prizeParam !== null) {
-        const isFloraDemo = prizeParam === '2';
-        const isVolcanoDemo = prizeParam === '3';
         const tryStartPrizeDemo = () => {
             if (isStartBonusVisible() || isGameOverVisible()) {
                 setTimeout(tryStartPrizeDemo, 400);
                 return;
             }
-            if (isFloraDemo) {
-                showPrizeIntro(() => startFloraGame(), {
-                    title: 'ЦВЕТОЧНЫЙ ПРИЗ',
-                    hint: 'Массив едет справа налево.\nУбирайте ВЕРТИКАЛЬНЫЕ линии —\nсправа приезжают новые столбцы.',
-                });
-            } else if (isVolcanoDemo) {
-                showPrizeIntro(() => startPrizeGame('volcanic'), {
-                    title: 'ВУЛКАНИЧЕСКИЙ ПРИЗ',
-                    hint: 'Поле заполнено «раскалённым камнем».\nУбирайте ГОРИЗОНТАЛЬНЫЕ линии —\nмассив опускается, сверху приезжают новые.',
-                });
-            } else {
-                showPrizeIntro(() => startPrizeGame());
-            }
+            showPrizeIntro(() => startPrizeGame());
         };
         setTimeout(tryStartPrizeDemo, 600);
     }

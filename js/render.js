@@ -1,21 +1,13 @@
 import { Application, Graphics, Container, Text, FillGradient } from '../libs/pixi.min.mjs';
-import { BOARD_SIZE, QUEUE_SLOTS, getLayout, cellToPixel } from './layout.js';
+import { BOARD_SIZE, QUEUE_COLS, getLayout, cellToPixel, getQueueSlotCenter, getQueueSlotCount } from './layout.js';
 import { getGrid, getHasHammer, isShapeLocked } from './core.js';
 import { getQueue, PRICE_TAG_MAX } from './pieces.js';
 import { getCurrentTheme } from './theme.js';
 import {
-    isPrizeVisualActive, getPrizeCellColor, drawGemBlock, drawStarBlock,
+    isPrizeVisualActive, getPrizeCellColor, getStarTint, drawGemBlock, drawStarBlock,
     PRIZE_BOARD_BG, PRIZE_GRID_COLOR, PRIZE_BG_GRADIENT, PRIZE_PALETTE,
 } from './prize_visual.js';
-import {
-    isFloraVisualActive, getFloraCellColor, getFloraPalette, drawFloraBlock, drawFloraLandscape,
-    FLORA_BOARD_BG, FLORA_GRID_COLOR,
-} from './prize_flora_visual.js';
-import {
-    isVolcanoVisualActive, getVolcanoCellColor, getVolcanoPalette, makeVolcanoSprite, drawVolcanoLandscape,
-    VOLCANO_BOARD_BG, VOLCANO_GRID_COLOR,
-} from './prize_volcano_visual.js';
-import { CHEST_VALUE } from './prize_field.js';
+import { isStar } from './prize_field.js';
 import { animNow, isAnimPaused } from './anim_clock.js';
 import { blockFlickerActive, bgOverrideColor, bgOverrideAlpha, getGrayFactor } from './effects.js';
 
@@ -79,22 +71,6 @@ export function drawBackground() {
         return;
     }
 
-    // Цветочная призовая игра: пейзаж-луг вместо градиента.
-    if (isFloraVisualActive()) {
-        const g = new Graphics();
-        drawFloraLandscape(g, app.screen.width, app.screen.height);
-        bgLayer.addChild(g);
-        return;
-    }
-
-    // Вулканическая призовая игра: пейзаж с вулканом.
-    if (isVolcanoVisualActive()) {
-        const g = new Graphics();
-        drawVolcanoLandscape(g, app.screen.width, app.screen.height);
-        bgLayer.addChild(g);
-        return;
-    }
-
     if (!theme.backgroundGradient) return;
 
     const gradientColors = isPrizeVisualActive() ? PRIZE_BG_GRADIENT : theme.backgroundGradient;
@@ -119,15 +95,11 @@ export function drawBackground() {
 
 export function getShapeColor(shape) {
     if (shape.isHammer) return 0xffaa00;
-    const palette = isVolcanoVisualActive() ? getVolcanoPalette()
-        : (isFloraVisualActive() ? getFloraPalette()
-            : (isPrizeVisualActive() ? getPrizePalette() : getCurrentTheme().palette));
+    const palette = isPrizeVisualActive() ? getPrizePalette() : getCurrentTheme().palette;
     return palette[shape.colorIndex % palette.length] || palette[0];
 }
 
 export function getCellColor(val) {
-    if (isVolcanoVisualActive()) return getVolcanoCellColor(val);
-    if (isFloraVisualActive()) return getFloraCellColor(val);
     const palette = isPrizeVisualActive() ? getPrizePalette() : getCurrentTheme().palette;
     return palette[(val - 1) % palette.length] || palette[0];
 }
@@ -264,22 +236,19 @@ export function drawHammer(gfx, x, y, size, color = 0xffaa00) {
 
 function getSlotTarget(index) {
     const l = getLayout();
-    const slotW = l.boardPixelSize / QUEUE_SLOTS;
-    const cell = l.queueCellSize;
-    // Призовая игра: в ленте одна фигура — показываем её по центру.
-    const slot = getQueue().length === 1 ? 1 : index;
+    const slot = getQueueSlotCenter(index);
     return {
-        x: l.boardX + slotW * slot + slotW / 2,
-        y: l.queueY + cell * 2,
+        x: slot.x,
+        y: slot.y,
         scale: 1,
-        cell,
+        cell: slot.cell,
         alpha: index === 0 ? 1 : 0.9,
     };
 }
 
 function getSpawnTarget() {
     const l = getLayout();
-    const slotW = l.boardPixelSize / QUEUE_SLOTS;
+    const slotW = l.boardPixelSize / QUEUE_COLS;
     return {
         x: l.boardX + l.boardPixelSize + slotW,
         y: l.queueY + l.queueCellSize * 2,
@@ -337,17 +306,8 @@ function renderShapeInContainer(container, shape, cellSize, color, alpha) {
     for (const [c, r] of shape.cells) {
         const bx = offsetX + c * cellSize + 2;
         const by = offsetY + r * cellSize + 2;
-        if (isVolcanoVisualActive()) {
-            const spr = makeVolcanoSprite(cellSize - 4, c * 8 + r + 1, 0, (shape.colorIndex | 0) + 1);
-            spr.alpha = alpha;
-            spr.x = bx + (cellSize - 4) / 2;
-            spr.y = by + (cellSize - 4) / 2;
-            container.addChild(spr);
-            continue;
-        }
         const g = new Graphics();
-        if (isFloraVisualActive()) drawFloraBlock(g, bx, by, cellSize - 4, color);
-        else if (isPrizeVisualActive()) drawGemBlock(g, bx, by, cellSize - 4, color);
+        if (isPrizeVisualActive()) drawGemBlock(g, bx, by, cellSize - 4, color);
         else drawBlock(g, bx, by, cellSize - 4, color, theme);
         g.alpha = alpha;
         container.addChild(g);
@@ -523,8 +483,9 @@ export function flashQueueInvalid(index) {
 
 export function drawQueue() {
     const queue = getQueue();
+    const slots = getQueueSlotCount();
     const visibleIds = new Set();
-    for (let i = 0; i < QUEUE_SLOTS; i++) if (queue[i]) visibleIds.add(queue[i].id);
+    for (let i = 0; i < slots; i++) if (queue[i]) visibleIds.add(queue[i].id);
 
     for (const [id, c] of shapeContainers.entries()) {
         if (!visibleIds.has(id)) {
@@ -535,7 +496,7 @@ export function drawQueue() {
         }
     }
 
-    for (let i = 0; i < QUEUE_SLOTS; i++) {
+    for (let i = 0; i < slots; i++) {
         const shape = queue[i];
         if (!shape) continue;
 
@@ -590,33 +551,6 @@ export function drawQueue() {
         c._targetY = target.y;
         c._targetScale = target.scale;
     }
-}
-
-// Сдвиг содержимого поля по вертикали в рядах. Используется призовой игрой:
-// заполненный массив «въезжает» сверху. В обычной игре всегда 0.
-let boardContentOffsetRows = 0;
-// По-рядный сдвиг (в рядах) — нужен, когда массив опускается после убранной
-// линии: двигаться должны только ряды выше убранной линии.
-let boardRowOffsets = null;
-
-export function setBoardContentOffset(rows) {
-    boardContentOffsetRows = rows || 0;
-}
-
-export function setBoardRowOffsets(offsets) {
-    boardRowOffsets = offsets && offsets.length ? offsets : null;
-}
-
-// Горизонтальные сдвиги (цветочная игра): содержимое «едет» справа налево.
-let boardContentOffsetCols = 0;
-let boardColOffsets = null;
-
-export function setBoardContentOffsetCols(cols) {
-    boardContentOffsetCols = cols || 0;
-}
-
-export function setBoardColOffsets(offsets) {
-    boardColOffsets = offsets && offsets.length ? offsets : null;
 }
 
 // ---------------- «ТОЛКАНИЕ» ЗАНЯТЫХ БЛОКОВ ПРИ ПЕРЕТАСКИВАНИИ ----------------
@@ -775,9 +709,7 @@ export function drawBoard() {
 
     const bg = new Graphics();
     bg.rect(l.boardX, l.boardY, l.boardPixelSize, l.boardPixelSize);
-    bg.fill(isVolcanoVisualActive() ? VOLCANO_BOARD_BG
-        : (isFloraVisualActive() ? FLORA_BOARD_BG
-            : (isPrizeVisualActive() ? PRIZE_BOARD_BG : theme.boardBg)));
+    bg.fill(isPrizeVisualActive() ? PRIZE_BOARD_BG : theme.boardBg);
     boardLayer.addChild(bg);
 
     const gridGfx = new Graphics();
@@ -789,9 +721,7 @@ export function drawBoard() {
         gridGfx.moveTo(l.boardX, y);
         gridGfx.lineTo(l.boardX + l.boardPixelSize, y);
     }
-    gridGfx.stroke({ width: 1, color: isVolcanoVisualActive() ? VOLCANO_GRID_COLOR
-        : (isFloraVisualActive() ? FLORA_GRID_COLOR
-            : (isPrizeVisualActive() ? PRIZE_GRID_COLOR : theme.gridColor)) });
+    gridGfx.stroke({ width: 1, color: isPrizeVisualActive() ? PRIZE_GRID_COLOR : theme.gridColor });
     boardLayer.addChild(gridGfx);
 
     let flickerPhase = 0;
@@ -806,46 +736,14 @@ export function drawBoard() {
             // Клетка скрыта на время анимации установки (сжатие→рост): её
             // рисует накладка из animatePlaceFx, а не обычное поле.
             if (suppressedCells.has(`${c},${r}`)) continue;
-            const { x: baseX, y: baseY } = cellToPixel(c, r);
-            const rowShift = boardRowOffsets ? (boardRowOffsets[r] || 0) : boardContentOffsetRows;
-            const colShift = boardColOffsets ? (boardColOffsets[c] || 0) : boardContentOffsetCols;
-            const x = baseX + colShift * l.cellSize;
-            const y = baseY + rowShift * l.cellSize;
+            const { x, y } = cellToPixel(c, r);
             const block = new Graphics();
             const blockSize = l.cellSize - 4;
 
-            // Вулканическая призовая игра: спецблоки-звёзды + блоки с текстурой лавы.
-            if (isVolcanoVisualActive()) {
-                if (val === CHEST_VALUE) {
-                    drawStarBlock(block, x + 2, y + 2, blockSize);
-                    boardLayer.addChild(block);
-                } else {
-                    const spr = makeVolcanoSprite(blockSize, r * 8 + c + 1, getGrayFactor(r), val);
-                    spr.x = x + 2 + blockSize / 2;
-                    spr.y = y + 2 + blockSize / 2;
-                    boardLayer.addChild(spr);
-                }
-                continue;
-            }
-
-            // Цветочная призовая игра: цветы и звёздочки.
-            if (isFloraVisualActive()) {
-                if (val === CHEST_VALUE) {
-                    drawStarBlock(block, x + 2, y + 2, blockSize);
-                } else {
-                    let flowerColor = getFloraCellColor(val);
-                    const gf = getGrayFactor(r);
-                    if (gf > 0) flowerColor = lerpColor(flowerColor, 0x555555, gf);
-                    drawFloraBlock(block, x + 2, y + 2, blockSize, flowerColor);
-                }
-                boardLayer.addChild(block);
-                continue;
-            }
-
-            // Призовая игра: гранёные самоцветы и звёздочки вместо обычных блоков.
+            // Призовая игра: блоки-звёзды (со своим оттенком) и самоцветы.
             if (isPrizeVisualActive()) {
-                if (val === CHEST_VALUE) {
-                    drawStarBlock(block, x + 2, y + 2, blockSize);
+                if (isStar(val)) {
+                    drawStarBlock(block, x + 2, y + 2, blockSize, getStarTint(val));
                 } else {
                     let gemColor = getPrizeCellColor(val);
                     const gf = getGrayFactor(r);
@@ -905,8 +803,8 @@ export function resetPlaceFx() {
 
 export function shrinkGrowPlacedShape(shape, col, row) {
     if (!shape || shape.isHammer) return;
-    // В призовых режимах своя механика и анимации массива — установку не трогаем.
-    if (isPrizeVisualActive() || isFloraVisualActive() || isVolcanoVisualActive()) return;
+    // В призовой игре блоки ставим без анимации сжатия — там своя механика.
+    if (isPrizeVisualActive()) return;
 
     const l = getLayout();
     const theme = getCurrentTheme();

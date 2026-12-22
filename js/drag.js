@@ -1,6 +1,6 @@
 import { Graphics } from '../libs/pixi.min.mjs';
 import { app, queueLayer, drawHighlight, clearHighlight, getShapeColor, getCellColor, drawQueue, flashQueueInvalid, shrinkGrowPlacedShape, setPushTarget, clearPush, drawHammer } from './render.js';
-import { getLayout, pixelToCell, cellToPixel, BOARD_SIZE, QUEUE_SLOTS } from './layout.js';
+import { getLayout, cellToPixel, BOARD_SIZE, getQueueSlotCenter, getQueueSlotAt } from './layout.js';
 import { getAt, removeAt, getQueue, replaceWithHammer } from './pieces.js';
 import { getCell, setCell, findFullLines, clearLines, awardPoints, calcPlacementScore, wouldClearLines, getHasHammer, setHasHammer, isGameStuck, clearArea3x3, getComboLines, isShapeLocked } from './core.js';
 import { blockDie, floatText, addTextToQueue, flashCells, screenShake, screenFlash, burstParticles, shockwave, getTagIconTier } from './effects.js';
@@ -11,20 +11,9 @@ import { isGameOverVisible, animateHammerToPanel, showNewRecord, isRecordVisible
 import { playPlace, playLine, playCombo, playHammer } from './sound.js';
 import { animNow } from './anim_clock.js';
 import { isPrizeVisualActive } from './prize_visual.js';
-import { isFloraVisualActive } from './prize_flora_visual.js';
-import { isVolcanoVisualActive } from './prize_volcano_visual.js';
 import { prizeBlockDie } from './prize_fx.js';
-import { floraBlockDie } from './prize_flora_fx.js';
-import { volcanoBlockDie } from './prize_volcano_fx.js';
-import { CHEST_VALUE, PRIZE_MOVE_POINTS } from './prize_field.js';
-import {
-    isPrizeModeActive, isPrizeBusy, isPrizeTrigger, startPrizeGame,
-    onPrizePlacement, onPrizeHammer,
-} from './prize_mode.js';
-import {
-    isFloraModeActive, isFloraBusy, startFloraGame, onFloraPlacement, onFloraHammer,
-} from './prize_flora_mode.js';
-import { getNextPrizeKind } from './prize_state.js';
+import { isStar } from './prize_field.js';
+import { isPrizeModeActive, isPrizeTrigger, startPrizeGame, onPrizePlacement } from './prize_mode.js';
 
 let ghost = null;
 let dragging = false;
@@ -74,12 +63,10 @@ function canPlace(shape, col, row) {
 }
 
 // Уничтожение блока: в призовой игре — «подскок под 45° и падение с вращением»,
-// в обычной — прежний эффект.
+// в обычной — прежний эффект. val нужен, чтобы отличить звезду от самоцвета.
 function killBlock(col, row, val) {
     const color = getCellColor(val);
-    if (isVolcanoVisualActive()) volcanoBlockDie(col, row, color, val === CHEST_VALUE);
-    else if (isFloraVisualActive()) floraBlockDie(col, row, color, val === CHEST_VALUE);
-    else if (isPrizeVisualActive()) prizeBlockDie(col, row, color, val === CHEST_VALUE);
+    if (isPrizeVisualActive()) prizeBlockDie(col, row, color, val);
     else blockDie(col, row, color);
 }
 
@@ -115,31 +102,13 @@ function getShapePixelSize(shape, cellSize) {
 }
 
 function getQueueSlotTransform(index, shape) {
-    const l = getLayout();
-    const slotW = l.boardPixelSize / QUEUE_SLOTS;
-    const cell = l.queueCellSize;
-    const slot = getQueue().length === 1 ? 1 : index;
-    const centerX = l.boardX + slotW * slot + slotW / 2;
-    const centerY = l.queueY + cell * 2;
-    const scale = cell / l.cellSize;
-    return { x: centerX, y: centerY, scale };
+    const slot = getQueueSlotCenter(index);
+    const scale = slot.cell / getLayout().cellSize;
+    return { x: slot.x, y: slot.y, scale };
 }
 
 function getSlotIndex(x, y) {
-    const l = getLayout();
-    if (y < l.queueY - l.cellSize * 0.5) return -1;
-    if (y > l.queueY + l.cellSize * 4) return -1;
-    const slotW = l.boardPixelSize / QUEUE_SLOTS;
-    const relX = x - l.boardX;
-    if (relX < 0 || relX > l.boardPixelSize) return -1;
-    const index = Math.floor(relX / slotW);
-    if (index < 0 || index >= QUEUE_SLOTS) return -1;
-
-    // В призовой игре в ленте одна фигура, нарисованная по центру,
-    // поэтому клик по любому слоту берёт её (в данных она лежит в слоте 0).
-    if (getQueue().length === 1) return 0;
-
-    return index;
+    return getQueueSlotAt(x, y);
 }
 
 function getGhostPos(px, py) {
@@ -226,8 +195,7 @@ let prevPushX = 0;
 let prevPushY = 0;
 
 function updatePushFromDrag(px, py) {
-    if (!dragShape || dragShape.isHammer || !ghost
-        || isPrizeVisualActive() || isFloraVisualActive() || isVolcanoVisualActive()) {
+    if (!dragShape || dragShape.isHammer || !ghost || isPrizeVisualActive()) {
         clearPush();
         return;
     }
@@ -355,11 +323,11 @@ export function initDrag(onPlaced) {
 
     app.stage.on('pointerdown', (e) => {
         if (isGameOverVisible() || isRecordVisible() || isStartBonusVisible() || isSuperPrizeVisible() || isPrizeIntroVisible()) return;
-        if (isPrizeBusy() || isFloraBusy()) return;   // массив ещё движется — ход недоступен
         if (dragging || returning) return;
 
         const queue = getQueue();
-        if (getHasHammer() && isGameStuck(queue) && !queue[0].isHammer) {
+        // В призовой игре молотка нет: лента фиксированная, подмены не делаем.
+        if (!isPrizeModeActive() && getHasHammer() && isGameStuck(queue) && queue[0] && !queue[0].isHammer) {
             replaceWithHammer(0);
             drawQueue();
         }
@@ -470,7 +438,6 @@ export function initDrag(onPlaced) {
             playHammer();
 
             const l = getLayout();
-            const chestCells = removed.filter(cell => cell.val === CHEST_VALUE);
             for (const cell of removed) {
                 killBlock(cell.col, cell.row, cell.val);
             }
@@ -482,11 +449,7 @@ export function initDrag(onPlaced) {
             // Молоток освободил область — возвращаемся к обычной выдаче.
             // Линию он не убирает, поэтому правило «новая фигура гарантированно
             // встаёт» (js/pieces.js, removeAt(…, clearedLines)) не включаем.
-            removeAt(dragIndex, false, { incrementPrices: !(isPrizeModeActive() || isFloraModeActive()) });
-
-            // Призовая/цветочная игра: звёзды от молотка и «оседание» массива
-            if (isPrizeModeActive()) onPrizeHammer(chestCells);
-            else if (isFloraModeActive()) onFloraHammer(chestCells);
+            removeAt(dragIndex, false, { incrementPrices: !isPrizeModeActive() });
 
             queueLayer.removeChild(ghost);
             ghost.destroy();
@@ -519,7 +482,11 @@ export function initDrag(onPlaced) {
                 }
             }
 
-            if ((rows.length > 0 && cols.length > 0) || willGetSpecial) {
+            const anyPrize = isPrizeModeActive();
+
+            // Призовая игра: очки дают только звёзды, поэтому обычная награда
+            // за установку отключена (fixedPoints: 0). Молоток за линии не даём.
+            if (!anyPrize && ((rows.length > 0 && cols.length > 0) || willGetSpecial)) {
                 const hadHammer = getHasHammer();
                 setHasHammer(true);
                 if (!hadHammer) {
@@ -542,8 +509,7 @@ export function initDrag(onPlaced) {
                 }
             }
 
-            const anyPrize = isPrizeModeActive() || isFloraModeActive();
-            const chestCells = colorsBefore.filter(cell => cell.val === CHEST_VALUE);
+            const starCells = colorsBefore.filter(cell => isStar(cell.val));
 
             // Базовая сумма за установку считается ПО МОМЕНТУ установки — до уборки
             // линий — и не зависит от того, что линии потом убираются.
@@ -560,12 +526,11 @@ export function initDrag(onPlaced) {
             shrinkGrowPlacedShape(dragShape, col, row);
 
             // Ценник фигуры умножает очки за установку в обычной игре.
-            // В призовой игре ценников нет: каждый ход даёт фиксированные 200 очков.
             const tagMultiplier = dragShape.priceTag || 1;
 
             const result = awardPoints(placedCells, lineCount, removedCount, tagMultiplier, {
                 noCombo: anyPrize,
-                fixedPoints: anyPrize ? PRIZE_MOVE_POINTS : undefined,
+                fixedPoints: anyPrize ? 0 : undefined,
                 placement: placementInfo,
             });
 
@@ -619,9 +584,13 @@ export function initDrag(onPlaced) {
                 }
             }
 
-            // Сумма за установку = только база (без бонуса цепочки — он показан
-            // отдельной надписью СУПЕР/МЕГА+…). Если ценник с пальцем — рисуем его.
-            floatText(floatX, floatY, `+${result.base}`, getCurrentTheme().floatColor, 0.85, 1, tagIcon);
+            // В призовой игре за установку очков нет — всплывающую сумму не рисуем
+            // (очки дают только сгоревшие звёзды, их показывает prize_mode.js).
+            if (!anyPrize) {
+                // Сумма за установку = только база (без бонуса цепочки — он показан
+                // отдельной надписью СУПЕР/МЕГА+…). Если ценник с пальцем — рисуем его.
+                floatText(floatX, floatY, `+${result.base}`, getCurrentTheme().floatColor, 0.85, 1, tagIcon);
+            }
 
             let textDelay = 400;
             if (result.comboActive) {
@@ -709,39 +678,21 @@ export function initDrag(onPlaced) {
 
             // Призовой режим начинается, когда продолжать бонусную цепочку уже
             // нечем и игрок делает обычный ход (без убранных линий).
-            const prizeTrigger = isPrizeTrigger(result.specialText, dragIndex, lineCount);
+            const prizeTrigger = !anyPrize && isPrizeTrigger(result.specialText, dragIndex, lineCount);
 
             // Передаём, убрали ли линии: от этого зависит режим выдачи.
-            // В призовой игре лента доливается после опускания массива — тогда
-            // гарантия «фигура встанет» считается по итоговому полю.
+            // В призовой игре лента фиксированная — долива нет.
             removeAt(dragIndex, lineCount > 0, {
                 deferRefill: anyPrize,
                 incrementPrices: !anyPrize,
             });
 
             if (prizeTrigger) {
-                // Призовой режим объявляется попапом; поле заполнится по кнопке ОК.
-                // Игры идут по порядку: призовая → цветочная → вулканическая → …
-                const kind = getNextPrizeKind();
-                if (kind === 'flora') {
-                    showPrizeIntro(() => startFloraGame(), {
-                        title: 'ЦВЕТОЧНЫЙ ПРИЗ',
-                        hint: 'Массив едет справа налево.\nУбирайте ВЕРТИКАЛЬНЫЕ линии —\nсправа приезжают новые столбцы.',
-                    });
-                } else if (kind === 'volcanic') {
-                    showPrizeIntro(() => startPrizeGame('volcanic'), {
-                        title: 'ВУЛКАНИЧЕСКИЙ ПРИЗ',
-                        hint: 'Поле заполнено «раскалённым камнем».\nУбирайте ГОРИЗОНТАЛЬНЫЕ линии —\nмассив опускается, сверху приезжают новые.',
-                    });
-                } else {
-                    showPrizeIntro(() => startPrizeGame());
-                }
-            } else if (isPrizeModeActive()) {
-                // Призовая игра: сундучки, опускание массива на убранные линии
-                onPrizePlacement({ lineCount, chestCells, clearedRows: rows });
-            } else if (isFloraModeActive()) {
-                // Цветочная игра: сдвиг справа налево по убранным вертикальным линиям
-                onFloraPlacement({ lineCount, chestCells, clearedCols: cols });
+                // Призовая игра объявляется попапом; поле заполнится по кнопке ОК.
+                showPrizeIntro(() => startPrizeGame());
+            } else if (anyPrize) {
+                // Призовая игра: считаем сгоревшие звёзды и проверяем итог.
+                onPrizePlacement({ starCells });
             }
 
             queueLayer.removeChild(ghost);
@@ -753,7 +704,8 @@ export function initDrag(onPlaced) {
 
             // Уведомление о новом рекорде — после того как ход применён целиком.
             // showNewRecord() ставит все анимации хода на паузу до нажатия «ОК».
-            if (result.newRecord) {
+            // Если уже открыт суперприз приза — второй попап не показываем.
+            if (result.newRecord && !isSuperPrizeVisible() && !isPrizeModeActive()) {
                 showNewRecord();
             }
         } else {

@@ -149,8 +149,8 @@ export function playPrizeStart() {
     playNoise(0.12, 0.08, 2200);
 }
 
-// Появление сундучков / уничтожение сундучка: звонкое «дзынь».
-export function playPrizeChest() {
+// Убран блок со звездой: звонкое «дзынь».
+export function playPrizeStar() {
     playTone(1200, 0.12, 0.18, 1800);
 }
 
@@ -167,29 +167,4 @@ export function playPrizeWin() {
 export function playPrizeFail() {
     playTone(440, 0.22, 0.22, 220);
     playTone(220, 0.3, 0.2, 140);
-}
-
-// --- Цветочная (вторая) призовая игра ---
-
-// Старт цветочного приза: мягкие «природные» колокольчики.
-export function playFloraStart() {
-    playTone(587.33, 0.18, 0.2);   // D5
-    playTone(698.46, 0.18, 0.2);   // F5
-    playTone(880.0, 0.28, 0.22);   // A5
-    playNoise(0.14, 0.06, 2600);
-}
-
-// Шелест листочка (могут звать на каждый уничтожаемый блок — тихо).
-export function playLeaf() {
-    playNoise(0.16, 0.06, 3400);
-    playTone(900, 0.09, 0.08, 1400);
-}
-
-// --- Вулканическая (третья) призовая игра ---
-
-// Старт вулканического приза: низкий рокот.
-export function playVolcanoStart() {
-    playTone(110, 0.5, 0.32, 60);
-    playTone(160, 0.4, 0.2, 80);
-    playNoise(0.4, 0.12, 400);
 }

@@ -1,0 +1,26 @@
+# Android / Gradle build artifacts
+android/.gradle/
+android/app/build/
+android/app/src/main/assets/www/
+android/*.log
+android/local.properties
+android/tail.txt
+android/error.txt
+android/verify.txt
+android/compare.txt
+android/verify-new/
+android/apk-js/
+android/zip-pieces.js
+android/zip-main.js
+
+# APK binaries (rebuild with android/build-debug.ps1)
+apk/*.apk
+
+# IDE
+.idea/
+js/.idea/
+*.iml
+
+# Temp / scratch
+.tmp_sim/
+BP.zip

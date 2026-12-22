@@ -130,18 +130,6 @@ const QUEUE_MAX = 3;
 export const PRICE_TAG_MAX = 99;
 // Комбо-ассист включается, когда серия уже стала комбо (2 линии подряд).
 const COMBO_ASSIST_MIN = 2;
-// Ограничение размера фигур в ленте (0 — без ограничения). Включается призовой
-// игрой: туда подаются только фигуры не крупнее PRIZE_QUEUE_MAX_CELLS.
-let maxShapeCells = 0;
-
-export function setQueueSizeLimit(maxCells) {
-    maxShapeCells = maxCells > 0 ? maxCells : 0;
-}
-
-// Пул фигур для подачи в ленту (с учётом ограничения размера).
-function getDrawPool() {
-    return maxShapeCells > 0 ? SHAPES.filter(s => s.cells.length <= maxShapeCells) : SHAPES;
-}
 
 function makeShape(template) {
     return {
@@ -211,7 +199,7 @@ function pickShape(clearedLines = false) {
     if (getComboLines() >= COMBO_ASSIST_MIN) {
         const queueHasClear = queue.some(s => !s.isHammer && shapeCanClearLine(s));
         if (!queueHasClear) {
-            const candidates = getDrawPool().filter(s => shapeCanClearLine(s));
+            const candidates = SHAPES.filter(s => shapeCanClearLine(s));
             if (candidates.length > 0) {
                 const chosen = candidates[Math.floor(Math.random() * candidates.length)];
                 return makeShape(chosen);
@@ -225,12 +213,12 @@ function pickShape(clearedLines = false) {
     // игры. Веса и распределение по заполненности сохраняются: выбираем
     // взвешенно, но только среди реально влезающих фигур.
     if (clearedLines) {
-        const fitting = getDrawPool().filter(s => canPlaceAnywhere(s));
+        const fitting = SHAPES.filter(s => canPlaceAnywhere(s));
         if (fitting.length > 0) return makeShape(pickWeightedShape(fitting));
         // Ни одна фигура не влезает (поле забито) — ведём себя как раньше.
     }
 
-    return makeShape(pickWeightedShape(getDrawPool()));
+    return makeShape(pickWeightedShape(SHAPES));
 }
 
 // Канонический ключ фигуры: одинаковый для всех поворотов.
@@ -306,121 +294,20 @@ export function getAt(index) { return queue[index]; }
 // только на чтение — для тестов и инструментов; игровая логика набор не меняет.
 export function getShapes() { return SHAPES; }
 
-// Ищет на «песочнице» (temp: 0 — свободно, 1 — занято) место для фигуры.
-function findTempSpot(shape, temp) {
-    for (let r = 0; r < BOARD_SIZE; r++) {
-        for (let c = 0; c < BOARD_SIZE; c++) {
-            let ok = true;
-            for (const [dc, dr] of shape.cells) {
-                const cc = c + dc, rr = r + dr;
-                if (cc < 0 || cc >= BOARD_SIZE || rr < 0 || rr >= BOARD_SIZE || temp[rr][cc] !== 0) {
-                    ok = false;
-                    break;
-                }
-            }
-            if (ok) return { col: c, row: r };
-        }
-    }
-    return null;
-}
-
-function markTemp(shape, spot, temp) {
-    for (const [dc, dr] of shape.cells) temp[spot.row + dr][spot.col + dc] = 1;
-}
-
-// Призовая игра: лента заполняется заново тремя фигурами, и все три можно
-// поставить ОДНОВРЕМЕННО (без пересечения), а значит — поставить по очереди
-// в любом порядке. Пул ограничен размером PRIZE_QUEUE_MAX_CELLS.
-export function fillQueueFitting() {
-    queue.length = 0;
-
-    const pool = getDrawPool();
-    const fitting = pool.filter(s => canPlaceAnywhere(s));
-    const source = fitting.length > 0 ? fitting : pool;
-    const bySize = source.slice().sort((a, b) => a.cells.length - b.cells.length);
-    // Фигуры, которыми можно ЗАВЕРШИТЬ ЛИНИЮ на текущем поле (если такие есть).
-    const linePool = fitting.filter(s => shapeCanClearLine(s));
-
-    // «Песочница» = текущее поле.
-    const grid = getGrid();
-    const temp = [];
-    for (let r = 0; r < BOARD_SIZE; r++) {
-        const row = new Array(BOARD_SIZE);
-        for (let c = 0; c < BOARD_SIZE; c++) row[c] = grid[r][c] !== 0 ? 1 : 0;
-        temp.push(row);
-    }
-
-    while (queue.length < QUEUE_MAX) {
-        let template = null;
-
-        // 0) Приоритет — фигура, которой можно завершить линию на текущем поле
-        // (если такая возможность есть). Ставим её на «песочницу».
-        if (linePool.length > 0) {
-            for (let attempt = 0; attempt < 40 && !template; attempt++) {
-                const cand = linePool[(Math.random() * linePool.length) | 0];
-                const spot = findTempSpot(cand, temp);
-                if (spot) { markTemp(cand, spot, temp); template = cand; }
-            }
-        }
-
-        // 1) Разнообразие: случайная фигура, которая встаёт на «песочницу».
-        for (let attempt = 0; attempt < 40 && !template; attempt++) {
-            const cand = pickWeightedShape(source);
-            const spot = findTempSpot(cand, temp);
-            if (spot) {
-                markTemp(cand, spot, temp);
-                template = cand;
-            }
-        }
-
-        // 2) Гарантия: самая мелкая фигура, которая ещё встаёт одновременно.
-        if (!template) {
-            for (const cand of bySize) {
-                const spot = findTempSpot(cand, temp);
-                if (spot) {
-                    markTemp(cand, spot, temp);
-                    template = cand;
-                    break;
-                }
-            }
-        }
-
-        // 3) Крайний случай (поле почти забито) — обычная влезающая фигура.
-        if (!template) template = pickWeightedShape(source);
-
-        queue.push(makeShape(template));
+// ---------------- ПРИЗОВАЯ ЛЕНТА ----------------
+// Призовая игра выдаёт фиксированный набор: ровно 6 фигур, подобранных под
+// вырезы на поле. Лента не доливается — фигуры расходуются до конца.
+export function setPrizeQueue(templates) {
+    queue = [];
+    for (const t of templates) {
+        queue.push({
+            id: nextId++,
+            cells: t.cells.map(([x, y]) => [x, y]),
+            colorIndex: (t.colorIndex | 0) % 7,
+            priceTag: 1,
+        });
     }
     return queue;
-}
-
-// Дозаполняет ленту до трёх фигур. guaranteeFitting — первая добавленная фигура
-// гарантированно встаёт на текущее поле (правило «после убранной линии»).
-export function refillQueue({ guaranteeFitting = false } = {}) {
-    const pool = getDrawPool();
-    // Фигуры, которыми можно завершить линию на текущем поле (если такие есть):
-    // в призовых играх лента доливается ими в первую очередь.
-    const linePool = pool.filter(s => shapeCanClearLine(s));
-
-    while (queue.length < QUEUE_MAX) {
-        if (linePool.length > 0) {
-            queue.push(makeShape(pickWeightedShape(linePool)));
-            continue;
-        }
-        if (guaranteeFitting) {
-            guaranteeFitting = false;
-            const fitting = pool.filter(s => canPlaceAnywhere(s));
-            if (fitting.length > 0) {
-                queue.push(makeShape(pickWeightedShape(fitting)));
-                continue;
-            }
-        }
-        queue.push(pickShape(false));
-    }
-}
-
-// Обычный долив без гарантий (прежнее имя).
-export function refillQueueNormal() {
-    refillQueue();
 }
 
 // Призовая игра начинается, когда серия дошла до ПЕРФЕКТО (или дальше) и
@@ -446,7 +333,7 @@ export function canContinueCombo(usedIndex = -1) {
 // Существует ли в наборе фигура, которой можно убрать линию на текущем поле.
 // Это ровно тот пул, из которого берёт фигуру комбо-ассист (см. pickShape).
 export function hasComboContinuationShape() {
-    return getDrawPool().some(s => shapeCanClearLine(s));
+    return SHAPES.some(s => shapeCanClearLine(s));
 }
 
 export function shouldStartPrizeGame(specialText, usedIndex = -1) {
