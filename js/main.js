@@ -1,6 +1,6 @@
 import { initRender, onResize, app, drawBoard, drawQueue, drawBackground, getCellColor, resetPlaceFx } from './render.js';
 import { updateLayout } from './layout.js';
-import { initBoard, getHasHammer, isGameStuck, loadBestScore, isGameOver, resetGame, getTotalScore, findRescueCells, getProtectedScore, addStartingScore } from './core.js';
+import { initBoard, getHasHammer, isGameStuck, loadBestScore, isGameOver, resetGame, getTotalScore, findRescueCells } from './core.js';
 import { initQueue, getQueue, replaceWithHammer, resetQueue } from './pieces.js';
 import { initDrag } from './drag.js';
 import { initSound, playGameOver } from './sound.js';
@@ -17,7 +17,7 @@ import {
     isGrayWaveActive,
     blockDie
 } from './effects.js';
-import { initUI, drawUI, uiLayer, showGameOver, hideGameOver, showStartBonus, resetScoreDisplay, isStartBonusVisible, isGameOverVisible, isPrizeIntroVisible, showPrizeIntro } from './ui.js';
+import { initUI, drawUI, uiLayer, showGameOver, hideGameOver, isGameOverVisible, isPrizeIntroVisible, showPrizeIntro } from './ui.js';
 import { getCurrentTheme } from './theme.js';
 import { initYSDK, gameReady, showRewardAd, showInterstitial } from './ysdk.js';
 import { initScene, checkIntroComplete } from './intro.js';
@@ -83,15 +83,6 @@ async function start() {
     let justRescued = false;
     let rescueAdUsed = false;
 
-    // Несгораемая сумма: половина рекорда. Показываем её перед новой игрой,
-    // а по кнопке «СТАРТ» зачисляем в счёт (число перелетает в верхнюю панель).
-    const openStartBonus = () => {
-        const amount = getProtectedScore();
-        if (amount <= 0) return;
-        resetScoreDisplay();
-        showStartBonus(amount, () => addStartingScore(amount));
-    };
-
     const onRestart = () => {
         showInterstitial(() => {
             hideGameOver();
@@ -106,7 +97,6 @@ async function start() {
             drawQueue();
             drawUI();
             checkStuck();
-            openStartBonus();
         });
     };
 
@@ -146,8 +136,6 @@ async function start() {
     drawUI();
 
     gameReady();
-
-    openStartBonus();
 
     const checkStuck = () => {
         // Пока открыт попап входа в приз или идёт призовая игра — поле живёт по
@@ -193,7 +181,7 @@ async function start() {
     const prizeParam = new URLSearchParams(window.location.search).get('prize');
     if (prizeParam !== null) {
         const tryStartPrizeDemo = () => {
-            if (isStartBonusVisible() || isGameOverVisible()) {
+            if (isGameOverVisible()) {
                 setTimeout(tryStartPrizeDemo, 400);
                 return;
             }

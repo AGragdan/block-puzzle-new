@@ -3,6 +3,13 @@
 Формат: дата — краткие изменения. История до 2026-12-01 — по мотивам `Дайджест проекта.txt`.
 Актуальное состояние проекта — в `PROJECT_STATE.md`.
 
+## 2026-12-22
+
+### Несгораемая сумма отменена
+- Каждая новая игра начинается со счёта **0** (при запуске и после «Играть снова»). Рекорд (`blockPuzzleBest` в `localStorage`) сохраняется и обновляется как раньше — оповещение «Новый рекорд» не тронуто.
+- Удалены стартовый попап «Ваша несгораемая сумма: N» и всё связанное: `getProtectedScore` / `addStartingScore` (`js/core.js`); попап, щит, `showStartBonus`, `confirmStartBonus`, `spawnFlyingAmount`, `finishStartBonus`, `animateStartBonus`, `resetScoreDisplay`, `isStartBonusVisible` и их состояние (`js/ui.js`); `openStartBonus` и его вызовы (`js/main.js`); блокировка ввода из-за стартового попапа (`js/drag.js`).
+- Тесты: `protected_score_test.mjs` и `start_bonus_layout_test.mjs` удалены; добавлен `new_game_score_test.mjs` (новая игра с нуля, сохранение и обновление рекорда, отсутствие старых экспортов).
+
 ## 2026-12-11
 
 ### Призовая «H» — наша H8 из набора (вместо самодельной 6×3)

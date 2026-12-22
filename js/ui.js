@@ -41,19 +41,6 @@ let displayScore = 0;
 let targetDisplayScore = 0;
 let uiTickerAdded = false;
 
-// --- Стартовый попап «Несгораемая сумма» ---
-let startBonusLayer = null;
-let startBonusBox = null;
-let startBonusValue = null;
-let startBonusButton = null;
-let startBonusState = null;      // { amount, onApply, applied }
-let startBonusCount = null;      // рост числа в попапе
-let startBonusEnterStart = 0;    // анимация появления
-let startBonusHideStart = 0;     // анимация скрытия
-let startBonusHideFromAlpha = 1; // альфа в момент нажатия «СТАРТ»
-let startBonusHideFromScale = 1; // масштаб в момент нажатия «СТАРТ»
-let startBonusFlight = null;     // «перелёт» числа в счёт
-
 // --- Метка «+N 👍» рядом со счётом (поясняет всплывающее число над фигурой) ---
 let scoreGainLabels = [];        // живые метки: { node, startX, startY, toX, toY, slide, startTime }
 let hudPanelRect = null;         // геометрия верхней HUD-панели для привязки метки
@@ -323,53 +310,6 @@ function makeHudButton(parent, x, y, w, h, baseColor) {
     return btn;
 }
 
-// --- Иконка «щит» для несгораемой суммы ---
-function shieldPoints(x, y, size) {
-    const w = size * 0.84;
-    const h = size;
-    return [
-        x, y - h * 0.5,
-        x + w * 0.5, y - h * 0.3,
-        x + w * 0.5, y + h * 0.1,
-        x + w * 0.28, y + h * 0.36,
-        x, y + h * 0.5,
-        x - w * 0.28, y + h * 0.36,
-        x - w * 0.5, y + h * 0.1,
-        x - w * 0.5, y - h * 0.3,
-    ];
-}
-
-function drawShieldPath(g, x, y, size, color, alpha = 1) {
-    g.poly(shieldPoints(x, y, size));
-    g.closePath();
-    g.fill({ color, alpha });
-}
-
-function drawShieldIcon(parent, x, y, size) {
-    // мягкая тень
-    const shadow = new Graphics();
-    drawShieldPath(shadow, x, y + size * 0.09, size, 0x000000, 0.22);
-    parent.addChild(shadow);
-
-    // светлая окантовка
-    const rim = new Graphics();
-    drawShieldPath(rim, x, y, size * 1.08, scaleColor(HUD.gold, 1.35), 0.9);
-    parent.addChild(rim);
-
-    // золотой щит
-    const shield = new Graphics();
-    drawShieldPath(shield, x, y, size, HUD.gold);
-    parent.addChild(shield);
-
-    // галочка
-    const check = new Graphics();
-    check.moveTo(x - size * 0.16, y + size * 0.02);
-    check.lineTo(x - size * 0.02, y + size * 0.17);
-    check.lineTo(x + size * 0.2, y - size * 0.12);
-    check.stroke({ color: contrastTextColor(HUD.gold), width: Math.max(2, size * 0.1), join: 'round' });
-    parent.addChild(check);
-}
-
 let hudGlow = null;
 
 // --- Всплеск счёта: чем больше очков за ход, тем дольше крутится счётчик
@@ -393,26 +333,11 @@ function getScoreBurst(gained) {
 }
 
 export function initUI(onRestart, onRescue) {
-    const pendingStartBonus = startBonusState;
-
     // Палитра панели зависит от режима (обычная игра / призовая) — пересобираем
     HUD = buildHudPalette();
 
     gameOverCallback = onRestart;
     rescueCallback = onRescue;
-
-    // Пересборка UI (например, при resize): убираем летящее число
-    if (startBonusFlight) {
-        if (startBonusFlight.gfx.parent) {
-            startBonusFlight.gfx.parent.removeChild(startBonusFlight.gfx);
-        }
-        startBonusFlight.gfx.destroy({ children: true });
-        startBonusFlight = null;
-    }
-    startBonusCount = null;
-    startBonusEnterStart = 0;
-    startBonusHideStart = 0;
-    startBonusState = null;
 
     if (!uiLayer.parent) app.stage.addChild(uiLayer);
 
@@ -430,7 +355,6 @@ export function initUI(onRestart, onRescue) {
     uiLayer.addChild(floatLayer);
     buildGameOverScreen();
     buildRecordPopup();
-    buildStartBonusPopup();
     buildPrizeIntroPopup();
     buildSuperPrizePopup();
 
@@ -442,12 +366,6 @@ export function initUI(onRestart, onRescue) {
     if (prizeIntroState && prizeIntroState.visible) {
         showPrizeIntro(prizeIntroState.onOk, { title: prizeIntroState.title, hint: prizeIntroState.hint });
     }
-
-    // Если попап был открыт и сумма ещё не начислена — показываем заново
-    if (pendingStartBonus && !pendingStartBonus.applied) {
-        showStartBonus(pendingStartBonus.amount, pendingStartBonus.onApply);
-    }
-    // Если сумма уже начислена — buildUI выставил актуальный счёт
 
     if (!uiTickerAdded) {
         app.ticker.add(animateUI);
@@ -1385,109 +1303,6 @@ export function rebuildUI() {
     initUI(gameOverCallback, rescueCallback);
 }
 
-// Попап «Несгораемая сумма» — показывается в начале новой игры
-function buildStartBonusPopup() {
-    const l = getLayout();
-    const cx = l.boardX + l.boardPixelSize / 2;
-    const cy = l.boardY + l.boardPixelSize / 2;
-    const fieldWidth = l.boardPixelSize;
-
-    startBonusLayer = new Container();
-    startBonusLayer.visible = false;
-
-    const overlay = new Graphics();
-    overlay.rect(0, 0, l.screenW, l.screenH);
-    overlay.fill({ color: 0x1a1a2e, alpha: 0.82 });
-    overlay.eventMode = 'static';
-    overlay.on('pointerdown', (e) => e.stopPropagation());
-    startBonusLayer.addChild(overlay);
-
-    // Всё содержимое — в отдельном контейнере для анимации появления/скрытия
-    const box = new Container();
-    box.x = cx;
-    box.y = cy;
-    startBonusLayer.addChild(box);
-
-    const panelW = fieldWidth * 0.82;
-    const panelH = fieldWidth * 0.70;
-    const radius = panelH * 0.16;
-
-    drawHudPanel(box, -panelW / 2, -panelH / 2, panelW, panelH, radius);
-
-    // Мягкое свечение под суммой — как у счёта в верхней панели
-    const valueY = panelH * 0.05;
-    const valueGlow = new Graphics();
-    valueGlow.circle(0, valueY, panelW * 0.16);
-    valueGlow.fill({ color: HUD.glow, alpha: HUD.glowAlpha });
-    valueGlow.circle(0, valueY, panelW * 0.10);
-    valueGlow.fill({ color: HUD.glow, alpha: HUD.glowAlpha * 0.7 });
-    box.addChild(valueGlow);
-
-    // Щит — символ сохранённой суммы
-    drawShieldIcon(box, 0, -panelH * 0.38, fieldWidth * 0.10);
-
-    const label = new Text({
-        text: 'Ваша несгораемая сумма:',
-        style: {
-            fontFamily: 'Pacifico',
-            fontSize: fieldWidth * 0.042,
-            fill: HUD.textSoft,
-            align: 'center',
-            dropShadow: hudTextShadow(2, 1),
-        },
-    });
-    label.anchor.set(0.5);
-    label.y = -panelH * 0.22;
-    box.addChild(label);
-
-    const value = new Text({
-        text: '0',
-        style: {
-            fontFamily: 'Pacifico',
-            fontSize: fieldWidth * 0.16,
-            fill: HUD.text,
-            align: 'center',
-            fontWeight: 'bold',
-            dropShadow: hudTextShadow(4, 2),
-        },
-    });
-    value.anchor.set(0.5);
-    value.y = valueY;
-    box.addChild(value);
-
-    const btnH = fieldWidth * 0.11;
-    const btnW = panelW * 0.62;
-    const btn = makeHudButton(box, 0, panelH * 0.37, btnW, btnH, HUD.gold);
-
-    const btnText = new Text({
-        text: 'СТАРТ',
-        style: {
-            fontFamily: 'Pacifico',
-            fontSize: btnH * 0.45,
-            fill: contrastTextColor(HUD.gold),
-            align: 'center',
-            fontWeight: 'bold',
-            dropShadow: buttonTextShadow(HUD.gold),
-        },
-    });
-    btnText.anchor.set(0.5);
-    btn.addChild(btnText);
-
-    btn.eventMode = 'static';
-    btn.cursor = 'pointer';
-    btn.on('pointerdown', (e) => e.stopPropagation());
-    btn.on('pointerup', (e) => {
-        e.stopPropagation();
-        confirmStartBonus();
-    });
-
-    startBonusBox = box;
-    startBonusValue = value;
-    startBonusButton = btn;
-
-    uiLayer.addChild(startBonusLayer);
-}
-
 export function showGameOver(score, canRescue) {
     if (!gameOverLayer) return;
     hideRecordPopup();
@@ -1525,198 +1340,6 @@ export function hideRecordPopup() {
 
 export function isRecordVisible() {
     return !!(recordLayer && recordLayer.visible);
-}
-
-// Мгновенно сбрасывает отображаемый счёт в 0 (перед стартовой анимацией)
-export function resetScoreDisplay() {
-    displayScore = 0;
-    targetDisplayScore = 0;
-    scoreTween = null;
-    if (scoreText) {
-        scoreText.text = '0';
-        scoreText.scale.set(1);
-    }
-}
-
-export function isStartBonusVisible() {
-    return !!startBonusState;
-}
-
-// Показывает попап «Несгораемая сумма». onApply вызывается в момент,
-// когда число полетело в счёт — там игра начисляет сумму.
-export function showStartBonus(amount, onApply) {
-    if (!startBonusLayer || !startBonusValue) return;
-
-    const value = Math.max(0, Math.floor(amount) || 0);
-    if (value <= 0) return;
-
-    startBonusState = { amount: value, onApply: onApply || null, applied: false };
-    startBonusCount = { to: value, startTime: animNow(), duration: 950 };
-    startBonusEnterStart = animNow();
-    startBonusHideStart = 0;
-    startBonusHideFromAlpha = 1;
-    startBonusHideFromScale = 1;
-    startBonusFlight = null;
-
-    startBonusValue.text = '0';
-    startBonusValue.scale.set(1);
-    startBonusBox.scale.set(0.9);
-    startBonusButton.visible = true;
-    startBonusButton.eventMode = 'static';
-
-    startBonusLayer.alpha = 0;
-    startBonusLayer.visible = true;
-}
-
-function confirmStartBonus() {
-    if (!startBonusState || startBonusState.applied) return;
-
-    startBonusState.applied = true;
-    startBonusCount = null;
-    startBonusHideStart = animNow();
-    startBonusHideFromAlpha = startBonusLayer ? startBonusLayer.alpha : 1;
-    startBonusHideFromScale = startBonusBox ? startBonusBox.scale.x : 1;
-
-    startBonusButton.visible = false;
-    startBonusButton.eventMode = 'none';
-
-    // В момент нажатия показываем полную сумму
-    startBonusValue.text = String(startBonusState.amount);
-    startBonusValue.scale.set(1);
-
-    const fromX = startBonusBox.x + startBonusValue.x * startBonusBox.scale.x;
-    const fromY = startBonusBox.y + startBonusValue.y * startBonusBox.scale.y;
-
-    if (startBonusState.onApply) startBonusState.onApply();
-
-    // Счёт растёт синхронно с перелётом числа
-    targetDisplayScore = getTotalScore();
-    scoreTween = {
-        from: displayScore,
-        to: targetDisplayScore,
-        startTime: animNow(),
-        duration: 560,
-        peak: 1.08,
-    };
-
-    spawnFlyingAmount(fromX, fromY, startBonusState.amount);
-}
-
-// Копия числа, которая летит из попапа в значение счёта
-function spawnFlyingAmount(fromX, fromY, amount) {
-    const l = getLayout();
-    const fontSize = l.boardPixelSize * 0.16;
-
-    const gfx = new Text({
-        text: String(amount),
-        style: {
-            fontFamily: 'Pacifico',
-            fontSize,
-            fill: HUD.text,
-            align: 'center',
-            fontWeight: 'bold',
-            dropShadow: hudTextShadow(4, 2),
-        },
-    });
-    gfx.anchor.set(0.5);
-    gfx.x = fromX;
-    gfx.y = fromY;
-    uiLayer.addChild(gfx);
-
-    const toX = scoreText ? scoreText.x : fromX;
-    const toY = scoreText ? scoreText.y : fromY;
-    const toScale = scoreText ? Math.min(1, (l.cellSize * 0.95) / fontSize) : 0.75;
-
-    startBonusFlight = {
-        gfx,
-        fromX,
-        fromY,
-        toX,
-        toY,
-        fromScale: 1,
-        toScale,
-        arc: l.cellSize * 1.2,
-        startTime: animNow(),
-        duration: 620,
-    };
-}
-
-function finishStartBonus() {
-    startBonusState = null;
-    startBonusCount = null;
-    startBonusEnterStart = 0;
-    startBonusHideStart = 0;
-    startBonusHideFromAlpha = 1;
-    startBonusHideFromScale = 1;
-
-    if (startBonusLayer) {
-        startBonusLayer.visible = false;
-        startBonusLayer.alpha = 1;
-    }
-    if (startBonusBox) startBonusBox.scale.set(1);
-    if (startBonusValue) {
-        startBonusValue.text = '0';
-        startBonusValue.scale.set(1);
-    }
-    if (startBonusButton) {
-        startBonusButton.visible = true;
-        startBonusButton.eventMode = 'static';
-    }
-}
-
-function animateStartBonus() {
-    if (!startBonusLayer || !startBonusLayer.visible || !startBonusState) return;
-
-    const now = animNow();
-
-    if (!startBonusState.applied) {
-        // Появление панели
-        if (startBonusEnterStart) {
-            const t = Math.min((now - startBonusEnterStart) / 200, 1);
-            const e = 1 - Math.pow(1 - t, 3);
-            startBonusLayer.alpha = e;
-            startBonusBox.scale.set(0.9 + 0.1 * e);
-            if (t >= 1) startBonusEnterStart = 0;
-        }
-
-        // Плавный рост числа от 0 до суммы
-        if (startBonusCount) {
-            const t = Math.min((now - startBonusCount.startTime) / startBonusCount.duration, 1);
-            const e = 1 - Math.pow(1 - t, 3);
-            startBonusValue.text = String(Math.round(startBonusCount.to * e));
-            startBonusValue.scale.set(1 + Math.sin(Math.PI * t) * 0.03);
-            if (t >= 1) {
-                startBonusValue.text = String(startBonusCount.to);
-                startBonusValue.scale.set(1);
-                startBonusCount = null;
-            }
-        }
-    } else if (startBonusHideStart) {
-        // Скрытие панели после нажатия «СТАРТ»
-        const t = Math.min((now - startBonusHideStart) / 220, 1);
-        const e = 1 - Math.pow(1 - t, 3);
-        startBonusLayer.alpha = Math.max(0, startBonusHideFromAlpha * (1 - e));
-        startBonusBox.scale.set(startBonusHideFromScale + (0.9 - startBonusHideFromScale) * e);
-    }
-
-    // Перелёт числа в значение счёта
-    if (startBonusFlight) {
-        const f = startBonusFlight;
-        const t = Math.min((now - f.startTime) / f.duration, 1);
-        const e = 1 - Math.pow(1 - t, 3);
-
-        f.gfx.x = f.fromX + (f.toX - f.fromX) * e;
-        f.gfx.y = f.fromY + (f.toY - f.fromY) * e - Math.sin(Math.PI * e) * f.arc;
-        f.gfx.scale.set(f.fromScale + (f.toScale - f.fromScale) * e);
-        f.gfx.alpha = t < 0.82 ? 1 : Math.max(0, 1 - (t - 0.82) / 0.18);
-
-        if (t >= 1) {
-            if (f.gfx.parent) f.gfx.parent.removeChild(f.gfx);
-            f.gfx.destroy({ children: true });
-            startBonusFlight = null;
-            finishStartBonus();
-        }
-    }
 }
 
 // ---- МЕТКА «+N 👍» РЯДОМ СО СЧЁТОМ ----
@@ -2012,8 +1635,6 @@ function animateUI() {
 
     // Метки «+N 👍» у счёта: появление, утекание в число, растворение
     animateScoreGainLabels(animNow());
-
-    animateStartBonus();
 }
 
 // Куда «улетают» спец-надписи: центр индикатора комбо на панели + масштаб под

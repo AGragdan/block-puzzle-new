@@ -192,18 +192,6 @@ function saveBestScore() {
     localStorage.setItem('blockPuzzleBest', String(bestScore));
 }
 
-// Несгораемая сумма: половина текущего рекорда. Начисляется в начале новой игры.
-export function getProtectedScore() {
-    return bestScore > 0 ? Math.floor(bestScore / 2) : 0;
-}
-
-// Добавить несгораемую сумму к стартовому счёту новой игры.
-export function addStartingScore(amount) {
-    const add = Math.max(0, Math.floor(amount) || 0);
-    if (add > 0) totalScore += add;
-    return totalScore;
-}
-
 // Начислить «плоские» очки вне логики комбо (сундучки призовой игры,
 // суперприз). Рекорд обновляется так же, как при обычном ходе.
 export function addBonusPoints(amount) {
