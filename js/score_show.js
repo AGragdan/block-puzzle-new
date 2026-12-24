@@ -5,12 +5,12 @@
 //
 // Сценарий хода (обычная игра):
 //   1. 0–250 мс — над каждым учтённым блоком всплывает «+<ценник>» (белое).
-//   2. С СЕРЕДИНЫ их появления (≈125 мс) числа начинают по одному пропадать
-//      (порядок случайный, моменты рассыпаны до ~950 мс) — тогда же на месте
-//      первого пропавшего рождается СУММА и начинает расти.
-//   3. Каждое следующее пропавшее число прибавляется к сумме — значение «бежит»
-//      единичками, размер растёт (×3); рост заканчивается как и раньше — после
-//      последнего пропавшего числа.
+//   2. СРАЗУ после установки в ЦЕНТРЕ поставленной фигуры рождается СУММА и
+//      начинает расти: первое число уже в ней, остальные прибавляются, когда
+//      числа на блоках пропадают (пропадать они начинают с середины процесса
+//      их появления — ≈170–210 мс, и рассыпаны до ~950 мс).
+//   3. Значение «бежит» единичками, размер растёт (×3); рост заканчивается как
+//      и раньше — после последнего пропавшего числа.
 //   4. С середины роста сумма начинает плавно смещаться к числу счёта на панели,
 //      продолжая докручивать значение и уменьшаясь до размера числа счёта.
 //   5. Прилёт — сумма тает; после этого счёт игрока «добегает» до новой суммы
@@ -116,19 +116,17 @@ function buildTimeline(count) {
     return { blocks, firstIndex, firstVanish, lastVanish, growEndAt, flyStartAt, flyEndAt };
 }
 
-// Значение суммы в момент t: первое пропавшее число — сразу, остальные
-// «докручиваются» за ADD_MS (бегущие единички).
+// Значение суммы в момент t. Сумма рождается сразу после установки (в центре
+// фигуры) уже с первым числом; остальные числа «втекают» в неё, когда пропадают
+// (докрут за ADD_MS — бегущие единички).
 function sumValueAt(tl, perValue, t) {
-    if (t < tl.firstVanish) return 0;
-    let value = 0;
+    if (t < 0) return 0;
+    let value = perValue;   // первое число уже в сумме с момента её появления
     for (let i = 0; i < tl.blocks.length; i++) {
+        if (i === tl.firstIndex) continue;
         const b = tl.blocks[i];
         if (t < b.vanishAt) continue;
-        if (i === tl.firstIndex) {
-            value += perValue;
-        } else {
-            value += perValue * easeOutCubic(clamp01((t - b.vanishAt) / ADD_MS));
-        }
+        value += perValue * easeOutCubic(clamp01((t - b.vanishAt) / ADD_MS));
     }
     return value;
 }
@@ -240,9 +238,11 @@ function finish(anim) {
 
 // Показ очков за установку фигуры.
 // cells — учтённые клетки (поставленные блоки + занятые соседи),
-// value — ценник (очки за клетку), total — сумма за установку (result.base),
-// onArrive — вызов в момент прилёта суммы к числу счёта.
-export function showPlacementScore({ cells, value, total, onArrive = null }) {
+// shapeCells — клетки самой поставленной фигуры ([col, row]) — по ним считается
+// центр, в котором рождается сумма, value — ценник (очки за клетку),
+// total — сумма за установку (result.base), onArrive — вызов в момент прилёта
+// суммы к числу счёта.
+export function showPlacementScore({ cells, shapeCells = null, value, total, onArrive = null }) {
     const list = Array.isArray(cells) ? cells : [];
     if (!list.length) {
         if (onArrive) onArrive();
@@ -267,6 +267,21 @@ export function showPlacementScore({ cells, value, total, onArrive = null }) {
         };
     });
 
+    // Центр поставленной фигуры: сумма рождается здесь и сразу растёт.
+    // Если клетки фигуры не передали — берём габарит учтённых клеток.
+    const figure = Array.isArray(shapeCells) && shapeCells.length
+        ? shapeCells
+        : list.map((cell) => [cell.col, cell.row]);
+    let minC = Infinity, maxC = -Infinity, minR = Infinity, maxR = -Infinity;
+    for (const [c, r] of figure) {
+        if (c < minC) minC = c;
+        if (c > maxC) maxC = c;
+        if (r < minR) minR = r;
+        if (r > maxR) maxR = r;
+    }
+    const spawnX = l.boardX + ((minC + maxC + 1) / 2) * l.cellSize;
+    const spawnY = l.boardY + ((minR + maxR + 1) / 2) * l.cellSize;
+
     active.push({
         timeline,
         perValue: total / list.length,
@@ -275,11 +290,11 @@ export function showPlacementScore({ cells, value, total, onArrive = null }) {
         icon: value >= 10 ? '👍' : null,   // ценник с пальцем — значок, как раньше
         startTime: animNow(),
         spots,
+        spawnX,
+        spawnY,
         blockNodes: new Array(list.length).fill(null),
         sum: null,
         spawned: false,
-        growX: 0,
-        growY: 0,
         onArrive,
     });
 }
@@ -348,9 +363,8 @@ function update() {
             node.scale.set((0.62 + 0.38 * pop) * (1 - 0.28 * fade));
         }
 
-        // 2. Сумма рождается на месте ПЕРВОГО пропавшего числа
-        if (!a.spawned && t >= tl.firstVanish) {
-            const spot = a.spots[tl.firstIndex];
+        // 2. Сумма рождается СРАЗУ после установки — в центре поставленной фигуры
+        if (!a.spawned) {
             // Текст строим сразу в финальном размере (× SUM_GROW_MULT), а масштабом
             // узла управляем в пределах 1/SUM_GROW_MULT…1 — так надпись чёткая.
             const fontSize = l.cellSize * SUM_FONT * SUM_GROW_MULT;
@@ -358,8 +372,6 @@ function update() {
             sum.node.alpha = 0;
             layer.addChild(sum.node);
             a.sum = { node: sum.node, baseHalfH: sum.textNode.height / 2, setText: sum.setText };
-            a.growX = spot.x;
-            a.growY = spot.y - spot.rise;   // там, где исчезло первое число
             a.spawned = true;
         }
 
@@ -370,7 +382,8 @@ function update() {
             setText(`+${Math.round(value)}`);
 
             const frac = a.total > 0 ? clamp01(value / a.total) : 0;
-            const appear = easeOutCubic(clamp01((t - tl.firstVanish) / POP_MS));
+            // Появление — с первого же кадра после установки (выскок за POP_MS)
+            const appear = easeOutCubic(clamp01(t / POP_MS));
 
             let scale = (1 + (SUM_GROW_MULT - 1) * frac) * (0.75 + 0.25 * appear);
             let alpha = appear;
@@ -380,9 +393,9 @@ function update() {
             const topLimit = l.boardY + halfH + l.cellSize * 0.05;
             const bottomLimit = l.boardY + l.boardPixelSize - halfH - l.cellSize * 0.05;
             let ny = topLimit <= bottomLimit
-                ? Math.min(Math.max(a.growY, topLimit), bottomLimit)
+                ? Math.min(Math.max(a.spawnY, topLimit), bottomLimit)
                 : l.boardY + l.boardPixelSize / 2;
-            let nx = a.growX;
+            let nx = a.spawnX;
 
             // С середины роста — плавно к числу счёта (значение ещё докручивается)
             if (t >= tl.flyStartAt) {

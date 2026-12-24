@@ -570,6 +570,7 @@ export function initDrag(onPlaced) {
             if (!anyPrize) {
                 showPlacementScore({
                     cells: result.scoredCells,
+                    shapeCells: placedCells,
                     value: result.tagMultiplier,
                     total: result.base,
                     onArrive: endScoreHold,
