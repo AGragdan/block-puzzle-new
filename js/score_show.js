@@ -5,10 +5,13 @@
 //
 // Сценарий хода (обычная игра):
 //   1. 0–250 мс — над каждым учтённым блоком всплывает «+<ценник>» (белое).
-//   2. 610 мс — числа по одному пропадают (порядок случайный, моменты рассыпаны).
-//   3. На месте ПЕРВОГО пропавшего появляется СУММА; каждое следующее пропавшее
-//      число прибавляется к ней — значение «бежит» единичками, размер растёт (×3).
-//   4. С середины роста сумма начинает смещаться к числу счёта на панели,
+//   2. С СЕРЕДИНЫ их появления (≈125 мс) числа начинают по одному пропадать
+//      (порядок случайный, моменты рассыпаны до ~950 мс) — тогда же на месте
+//      первого пропавшего рождается СУММА и начинает расти.
+//   3. Каждое следующее пропавшее число прибавляется к сумме — значение «бежит»
+//      единичками, размер растёт (×3); рост заканчивается как и раньше — после
+//      последнего пропавшего числа.
+//   4. С середины роста сумма начинает плавно смещаться к числу счёта на панели,
 //      продолжая докручивать значение и уменьшаясь до размера числа счёта.
 //   5. Прилёт — сумма тает; после этого счёт игрока «добегает» до новой суммы
 //      (ui.js: beginScoreHold/endScoreHold — вызываются из js/drag.js).
@@ -32,13 +35,17 @@ const BLOCK_RISE = 0.2;       // доля всплытия числа над б�
 // ---- Тайминги (мс от установки) ----
 const APPEAR_WINDOW = 250;    // разброс появления чисел над блоками
 const POP_MS = 130;           // «выскок» числа при появлении
-const HOLD_MS = 360;          // пауза после окна появления — числа стоят
-const VANISH_WINDOW = 340;    // окно, по которому рассыпаны исчезновения
 const FADE_MS = 130;          // растворение пропадающего числа
 const ADD_MS = 150;           // докрут суммы после одного пропавшего числа
+// Исчезновения начинаются с СЕРЕДИНЫ появления чисел и длятся до VANISH_TO —
+// поэтому сумма рождается и начинает расти, пока числа ещё появляются,
+// а заканчивает рост там же, где и раньше (последнее исчезновение + ADD_MS).
+const VANISH_FROM = APPEAR_WINDOW * 0.5;   // 125 мс — середина появления
+const VANISH_TO = 950;                     // последнее исчезновение (как было)
+const MIN_LIFE_MS = 170;                   // число должно успеть «прочитаться»
 const SPREAD_FROM_GROW = 0.5; // смещение к панели начинается с этой доли роста
-const FLY_MS = 420;           // длительность смещения к числу счёта
-const FLY_FADE_FROM = 0.85;   // с какой доли смещения сумма начинает таять
+const FLY_MS = 760;           // длительность смещения к числу счёта (плавно)
+const FLY_FADE_FROM = 0.84;   // с какой доли смещения сумма начинает таять
 
 const clamp01 = (v) => (v < 0 ? 0 : v > 1 ? 1 : v);
 const easeOutCubic = (u) => 1 - Math.pow(1 - u, 3);
@@ -69,15 +76,26 @@ function buildTimeline(count) {
         order[j] = tmp;
     }
 
-    const vanishBase = APPEAR_WINDOW + HOLD_MS;
     const blocks = [];
     for (let i = 0; i < n; i++) {
-        blocks.push({ appearAt: Math.random() * APPEAR_WINDOW, vanishAt: vanishBase });
+        blocks.push({ appearAt: Math.random() * APPEAR_WINDOW, vanishAt: 0 });
     }
+
+    // Первое исчезающее число появляется почти сразу — сумма рождается и
+    // начинает расти уже с середины процесса появления чисел.
+    blocks[order[0]].appearAt = Math.random() * 40;
+
+    // Моменты исчезновения рассыпаны от середины появления (VANISH_FROM) до
+    // VANISH_TO и перемешаны; раньше, чем число успеют прочитать, оно не тает.
+    const span = Math.max(1, VANISH_TO - VANISH_FROM);
     for (let k = 0; k < n; k++) {
         const idx = order[k];
-        const spread = n > 1 ? (k + Math.random() * 0.9) / n : 0;
-        blocks[idx].vanishAt = vanishBase + spread * VANISH_WINDOW;
+        // Первое исчезновение — всегда у середины появления (не зависит от n)
+        const frac = k === 0
+            ? Math.random() * 0.04
+            : (n > 1 ? (k + Math.random() * 0.9) / n : 0);
+        const slot = VANISH_FROM + frac * span;
+        blocks[idx].vanishAt = Math.max(slot, blocks[idx].appearAt + MIN_LIFE_MS);
     }
 
     let firstIndex = 0;
@@ -315,15 +333,18 @@ function update() {
             }
 
             const age = t - b.appearAt;
-            const pop = easeOutCubic(clamp01(age / POP_MS));
             const life = Math.max(1, b.vanishAt - b.appearAt);
+            // У короткоживущих чисел «выскок» и растворение пропорционально короче
+            const popMs = Math.min(POP_MS, life * 0.5);
+            const fadeMs = Math.min(FADE_MS, life * 0.55);
+            const pop = easeOutCubic(clamp01(age / popMs));
             const rise = easeOutCubic(clamp01(age / life));
-            const fadeStart = b.vanishAt - FADE_MS;
-            const fade = t <= fadeStart ? 0 : clamp01((t - fadeStart) / FADE_MS);
+            const fadeStart = b.vanishAt - fadeMs;
+            const fade = t <= fadeStart ? 0 : clamp01((t - fadeStart) / fadeMs);
 
             node.x = spot.x;
             node.y = spot.y - spot.rise * rise;
-            node.alpha = (1 - fade) * clamp01(age / (POP_MS * 0.6));
+            node.alpha = (1 - fade) * clamp01(age / (popMs * 0.6));
             node.scale.set((0.62 + 0.38 * pop) * (1 - 0.28 * fade));
         }
 
@@ -366,7 +387,10 @@ function update() {
             // С середины роста — плавно к числу счёта (значение ещё докручивается)
             if (t >= tl.flyStartAt) {
                 const u = clamp01((t - tl.flyStartAt) / Math.max(1, tl.flyEndAt - tl.flyStartAt));
-                const e = u < 0.5 ? 2 * u * u : 1 - Math.pow(-2 * u + 2, 2) / 2;
+                // Мягкий разгон и мягкое торможение (кубическое сглаживание)
+                const e = u < 0.5
+                    ? 4 * u * u * u
+                    : 1 - Math.pow(-2 * u + 2, 3) / 2;
                 const targetScale = scoreSpot.font / sumFontBase;
                 scale += (targetScale - scale) * e;
                 nx += (scoreSpot.x - nx) * e;
