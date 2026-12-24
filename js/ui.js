@@ -41,6 +41,10 @@ let displayScore = 0;
 let targetDisplayScore = 0;
 let uiTickerAdded = false;
 
+// Ожидание прилёта суммы очков за установку (js/score_show.js): пока оно
+// включено, счётчик стоит — «бегущие единички» стартуют, когда сумма долетела.
+let scoreHold = 0;
+
 // --- Метка «+N 👍» рядом со счётом (поясняет всплывающее число над фигурой) ---
 let scoreGainLabels = [];        // живые метки: { node, startX, startY, toX, toY, slide, startTime }
 let hudPanelRect = null;         // геометрия верхней HUD-панели для привязки метки
@@ -1649,6 +1653,19 @@ function getComboFlyTarget() {
     return { x: centerX, y: comboText.y, scale: (labelFont / flyFont) * sc };
 }
 
+// ---- Ожидание прилёта суммы очков за установку (js/score_show.js) ----
+// Включается в js/drag.js перед drawUI(), снимается по прилёту суммы.
+// Пока ожидание активно, счётчик стоит (см. drawUI), затем «добегает» как обычно.
+export function beginScoreHold() {
+    scoreHold++;
+}
+
+export function endScoreHold() {
+    if (scoreHold <= 0) return;
+    scoreHold--;
+    if (scoreHold === 0) drawUI();
+}
+
 export function drawUI() {
     if (!scoreText) return;
 
@@ -1657,17 +1674,24 @@ export function drawUI() {
     targetDisplayScore = newTarget;
 
     if (gained > 0) {
-        // Чем больше очков за ход, тем дольше счётчик и заметнее раздувание числа
-        const burst = getScoreBurst(gained);
-        scoreTween = {
-            from: displayScore,
-            to: newTarget,
-            startTime: animNow(),
-            duration: burst ? burst.duration : SCORE_TWEEN_BASE,
-            peak: burst ? burst.peak : 1,
-        };
+        if (scoreHold > 0) {
+            // Счёт ждёт прилёта суммы очков (js/score_show.js): цель не двигаем,
+            // чтобы счётчик не рос раньше времени.
+            targetDisplayScore = displayScore;
+        } else {
+            // Чем больше очков за ход, тем дольше счётчик и заметнее раздувание числа
+            const burst = getScoreBurst(gained);
+            scoreTween = {
+                from: displayScore,
+                to: newTarget,
+                startTime: animNow(),
+                duration: burst ? burst.duration : SCORE_TWEEN_BASE,
+                peak: burst ? burst.peak : 1,
+            };
+        }
     } else if (gained < 0) {
         scoreTween = null;   // рестарт — работает обычное сглаживание
+        scoreHold = 0;       // ожидание прилёта суммы сбрасываем
         scoreText.scale.set(1);
     }
 

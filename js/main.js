@@ -18,6 +18,7 @@ import {
     blockDie
 } from './effects.js';
 import { initUI, drawUI, uiLayer, showGameOver, hideGameOver, isGameOverVisible, isPrizeIntroVisible, showPrizeIntro } from './ui.js';
+import { resetScoreShow } from './score_show.js';
 import { getCurrentTheme } from './theme.js';
 import { initYSDK, gameReady, showRewardAd, showInterstitial } from './ysdk.js';
 import { initScene, checkIntroComplete } from './intro.js';
@@ -90,6 +91,7 @@ async function start() {
             resetGame();
             resetQueue();
             resetPlaceFx();         // сбрасываем незавершённую анимацию установки
+            resetScoreShow();       // ...и незавершённый показ очков за установку
             justRescued = false;
             rescueAdUsed = false;
             initScene();

@@ -1,13 +1,14 @@
 import { Graphics } from '../libs/pixi.min.mjs';
 import { app, queueLayer, drawHighlight, clearHighlight, getShapeColor, getCellColor, drawQueue, flashQueueInvalid, shrinkGrowPlacedShape, setPushTarget, clearPush, drawHammer } from './render.js';
-import { getLayout, cellToPixel, BOARD_SIZE, getQueueSlotCenter, getQueueSlotAt } from './layout.js';
+import { getLayout, BOARD_SIZE, getQueueSlotCenter, getQueueSlotAt } from './layout.js';
 import { getAt, removeAt, getQueue, replaceWithHammer } from './pieces.js';
 import { getCell, setCell, findFullLines, clearLines, awardPoints, calcPlacementScore, wouldClearLines, getHasHammer, setHasHammer, isGameStuck, clearArea3x3, getComboLines, isShapeLocked } from './core.js';
-import { blockDie, floatText, addTextToQueue, flashCells, screenShake, screenFlash, burstParticles, shockwave, getTagIconTier } from './effects.js';
+import { blockDie, addTextToQueue, flashCells, screenShake, screenFlash, burstParticles, shockwave, getTagIconTier } from './effects.js';
 import { fxRays, fxConfetti, fxVignette } from './fx.js';
 import { getCurrentTheme } from './theme.js';
 import { EFFECTS } from './settings_effects/index.js';
-import { isGameOverVisible, animateHammerToPanel, showNewRecord, isRecordVisible, showScoreGain, isSuperPrizeVisible, showPrizeIntro, isPrizeIntroVisible } from './ui.js';
+import { isGameOverVisible, animateHammerToPanel, showNewRecord, isRecordVisible, showScoreGain, isSuperPrizeVisible, showPrizeIntro, isPrizeIntroVisible, beginScoreHold, endScoreHold } from './ui.js';
+import { showPlacementScore } from './score_show.js';
 import { playPlace, playLine, playCombo, playHammer } from './sound.js';
 import { animNow } from './anim_clock.js';
 import { isPrizeVisualActive } from './prize_visual.js';
@@ -548,16 +549,6 @@ export function initDrag(onPlaced) {
             }
 
             const l = getLayout();
-            let minC = Infinity, maxC = -Infinity, minR = Infinity;
-            for (const [dc, dr] of dragShape.cells) {
-                const c = col + dc;
-                const r = row + dr;
-                if (c < minC) minC = c;
-                if (c > maxC) maxC = c;
-                if (r < minR) minR = r;
-            }
-            const floatX = l.boardX + ((minC + maxC + 1) / 2) * l.cellSize;
-            const floatY = l.boardY + minR * l.cellSize - l.cellSize * 0.4;
 
             // Значок «палец вверх» — только для ценника от 10 и выше.
             // Цвет значка (заливка + контур) зависит от тира ценника.
@@ -571,25 +562,19 @@ export function initDrag(onPlaced) {
                 showScoreGain(result.base, getTagIconTier(result.tagMultiplier));
             }
 
-            // В призовой/цветочной игре ценников у фигур нет — по-клеточные «+N» не рисуем.
+            // Демонстрация очков за установку — отдельный процесс (js/score_show.js):
+            // числа над блоками → растущая сумма → смещение к числу счёта. Счёт
+            // «ждёт» прилёта суммы (beginScoreHold/endScoreHold в js/ui.js), поэтому
+            // его «бегущие единички» стартуют, когда сумма долетела. В призовой игре
+            // награды за установку нет — показ не запускаем (очки дают только звёзды).
             if (!anyPrize) {
-                for (const cell of result.scoredCells) {
-                    const { x, y } = cellToPixel(cell.col, cell.row);
-                    const cx = x + l.cellSize / 2;
-                    const cy = y + l.cellSize / 2;
-                    const delay = Math.random() * 250;
-                    setTimeout(() => {
-                        floatText(cx, cy, `+${result.tagMultiplier}`, 0xffffff, 0.4, 0.2, tagIcon);
-                    }, delay);
-                }
-            }
-
-            // В призовой игре за установку очков нет — всплывающую сумму не рисуем
-            // (очки дают только сгоревшие звёзды, их показывает prize_mode.js).
-            if (!anyPrize) {
-                // Сумма за установку = только база (без бонуса цепочки — он показан
-                // отдельной надписью СУПЕР/МЕГА+…). Если ценник с пальцем — рисуем его.
-                floatText(floatX, floatY, `+${result.base}`, getCurrentTheme().floatColor, 0.85, 1, tagIcon);
+                showPlacementScore({
+                    cells: result.scoredCells,
+                    value: result.tagMultiplier,
+                    total: result.base,
+                    onArrive: endScoreHold,
+                });
+                beginScoreHold();
             }
 
             let textDelay = 400;
