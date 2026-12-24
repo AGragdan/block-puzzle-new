@@ -6,9 +6,10 @@
 // Сценарий хода (обычная игра):
 //   1. 0–250 мс — над каждым учтённым блоком всплывает «+<ценник>» (белое).
 //   2. СРАЗУ после установки в ЦЕНТРЕ поставленной фигуры рождается СУММА и
-//      начинает расти: первое число уже в ней, остальные прибавляются, когда
-//      числа на блоках пропадают (пропадать они начинают с середины процесса
-//      их появления — ≈170–210 мс, и рассыпаны до ~950 мс).
+//      СРАЗУ начинает расти (без паузы): она стартует с нуля и тут же «бежит»
+//      единичками — первое число наливается в неё к моменту, когда оно пропадёт,
+//      остальные прибавляются, когда числа на блоках пропадают (пропадать они
+//      начинают с середины процесса их появления — ≈170–210 мс, до ~950 мс).
 //   3. Значение «бежит» единичками, размер растёт (×3); рост заканчивается как
 //      и раньше — после последнего пропавшего числа.
 //   4. С середины роста сумма начинает плавно смещаться к числу счёта на панели,
@@ -113,20 +114,33 @@ function buildTimeline(count) {
     const flyStartAt = firstVanish + (growEndAt - firstVanish) * SPREAD_FROM_GROW;
     const flyEndAt = flyStartAt + FLY_MS;
 
-    return { blocks, firstIndex, firstVanish, lastVanish, growEndAt, flyStartAt, flyEndAt };
+    // «Вливания» в сумму: первое число наливается сразу с момента появления
+    // (от 0) до исчезновения следующего числа, каждое следующее — от своего
+    // исчезновения до исчезновения следующего, последнее — до growEndAt.
+    // Так сумма растёт НЕПРЕРЫВНО от 0 до growEndAt (без пауз).
+    const sorted = blocks
+        .map((b, i) => ({ index: i, vanishAt: b.vanishAt }))
+        .sort((a, b) => a.vanishAt - b.vanishAt);
+    const adds = sorted.map((item, k) => ({
+        from: k === 0 ? 0 : item.vanishAt,
+        to: k === sorted.length - 1 ? growEndAt : sorted[k + 1].vanishAt,
+    }));
+
+    return { blocks, firstIndex, firstVanish, lastVanish, growEndAt, flyStartAt, flyEndAt, adds };
 }
 
 // Значение суммы в момент t. Сумма рождается сразу после установки (в центре
-// фигуры) уже с первым числом; остальные числа «втекают» в неё, когда пропадают
-// (докрут за ADD_MS — бегущие единички).
+// фигуры) и СРАЗУ растёт — без паузы: вливания идут одно за другим непрерывно
+// (tl.adds: первое — от 0 до исчезновения следующего числа, дальше — от
+// исчезновения к исчезновению, последнее — до конца роста). Внутри вливания
+// значение «бежит» единичками (докрут с замедлением).
 function sumValueAt(tl, perValue, t) {
     if (t < 0) return 0;
-    let value = perValue;   // первое число уже в сумме с момента её появления
-    for (let i = 0; i < tl.blocks.length; i++) {
-        if (i === tl.firstIndex) continue;
-        const b = tl.blocks[i];
-        if (t < b.vanishAt) continue;
-        value += perValue * easeOutCubic(clamp01((t - b.vanishAt) / ADD_MS));
+    let value = 0;
+    for (let i = 0; i < tl.adds.length; i++) {
+        const add = tl.adds[i];
+        if (t <= add.from) continue;
+        value += perValue * easeOutCubic(clamp01((t - add.from) / Math.max(1, add.to - add.from)));
     }
     return value;
 }
@@ -368,7 +382,8 @@ function update() {
             // Текст строим сразу в финальном размере (× SUM_GROW_MULT), а масштабом
             // узла управляем в пределах 1/SUM_GROW_MULT…1 — так надпись чёткая.
             const fontSize = l.cellSize * SUM_FONT * SUM_GROW_MULT;
-            const sum = makeNumberNode(`+${Math.round(a.perValue)}`, fontSize, a.icon);
+            // Стартует с нуля и тут же растёт (значение считается ниже, в кадре)
+            const sum = makeNumberNode('+0', fontSize, a.icon);
             sum.node.alpha = 0;
             layer.addChild(sum.node);
             a.sum = { node: sum.node, baseHalfH: sum.textNode.height / 2, setText: sum.setText };
