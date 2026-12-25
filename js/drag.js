@@ -542,7 +542,9 @@ export function initDrag(onPlaced) {
                 }
             }
 
-            flashCells(result.scoredCells, getCurrentTheme().flashCells.color);
+            // Подсветка учтённых клеток (поставленные блоки + занятые соседи) в стиле
+            // «играющей» линии: белый блик внутри контура, одна вспышка от фигуры.
+            flashCells(result.scoredCells, { shapeCells: placedCells });
 
             for (const cell of colorsBefore) {
                 killBlock(cell.col, cell.row, cell.val);

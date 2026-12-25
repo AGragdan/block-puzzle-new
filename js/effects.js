@@ -235,34 +235,53 @@ export function blockDie(col, row, color) {
 }
 
 // ---------- ПОДСВЕТКА БЛОКОВ, С КОТОРЫХ ИДУТ ОЧКИ ----------
-// Яркая вспышка на клетках, учтённых при установке (поставленные блоки + занятые
-// соседи): белая сердцевина + цветное свечение вокруг + цветная обводка, всё
-// аддитивным смешиванием. Держится FLASH_HOLD_MS и гаснет за FLASH_FADE_MS.
-const FLASH_HOLD_MS = 140;     // полная яркость
-const FLASH_FADE_MS = 360;     // плавное угасание (всего 500 мс)
-const FLASH_CORE_ALPHA = 0.85; // белая заливка клетки
-const FLASH_GLOW_ALPHA = 0.55; // свечение вокруг клетки
-const FLASH_GLOW_PAD = 4;      // выступ свечения за клетку, px
-const FLASH_STROKE = 0.08;     // толщина цветной обводки, доля клетки
+// Стиль — как у «играющей» линии (js/render.js, buildWaveGlint): белый блик
+// внутри контура блока (отступ 4 px, скругление 5), обычное смешивание без
+// аддитивности, пик яркости как у волны (WAVE_MAX_ALPHA = 0.62). Отличие —
+// одна вспышка при установке: сначала вспыхивают блоки поставленной фигуры,
+// затем (с небольшой задержкой по расстоянию) занятые соседи, потом блик гаснет.
+const FLASH_INSET = 4;          // блик внутри обводки блока (как WAVE_INSET)
+const FLASH_RADIUS = 5;         // скругление блика (как у волны)
+const FLASH_PEAK_ALPHA = 0.62;  // пик яркости (как WAVE_MAX_ALPHA)
+const FLASH_RISE_MS = 70;       // быстрый набор яркости
+const FLASH_FADE_MS = 320;      // плавное угасание
+const FLASH_STAGGER_MS = 45;    // задержка на шаг расстояния от поставленной фигуры
+const FLASH_MAX_STEPS = 4;      // дальше 4 шагов задержку не наращиваем
 
-export function flashCells(cells, color = 0xffffff) {
+// Задержка вспышки клетки — расстояние (по Чебышёву) до ближайшей клетки
+// поставленной фигуры: свои блоки вспыхивают сразу, соседи чуть позже.
+// Если клетки фигуры не передали — вспыхивают все одновременно.
+function flashDelayFor(cell, shapeCells) {
+    if (!shapeCells || !shapeCells.length) return 0;
+    let best = Infinity;
+    for (const [sc, sr] of shapeCells) {
+        const d = Math.max(Math.abs(cell.col - sc), Math.abs(cell.row - sr));
+        if (d < best) best = d;
+    }
+    return Math.min(best, FLASH_MAX_STEPS) * FLASH_STAGGER_MS;
+}
+
+export function flashCells(cells, options = {}) {
+    const shapeCells = Array.isArray(options.shapeCells) ? options.shapeCells : null;
     const l = getLayout();
-    const pad = FLASH_GLOW_PAD;
     for (const cell of cells) {
         const { x, y } = cellToPixel(cell.col, cell.row);
         const g = new Graphics();
-        // Мягкое свечение вокруг клетки
-        g.roundRect(x - pad, y - pad, l.cellSize + pad * 2, l.cellSize + pad * 2, 10);
-        g.fill({ color, alpha: FLASH_GLOW_ALPHA });
-        // Яркая белая сердцевина с цветной обводкой
-        g.roundRect(x + 2, y + 2, l.cellSize - 4, l.cellSize - 4, 6);
-        g.fill({ color: 0xffffff, alpha: FLASH_CORE_ALPHA });
-        g.stroke({ color, width: l.cellSize * FLASH_STROKE, alpha: 1 });
-        g.blendMode = 'add';
+        g.roundRect(x + FLASH_INSET, y + FLASH_INSET,
+            l.cellSize - FLASH_INSET * 2, l.cellSize - FLASH_INSET * 2, FLASH_RADIUS);
+        g.fill({ color: 0xffffff, alpha: 1 });
+        g.alpha = 0;
         effectsLayer.addChild(g);
+        const delay = flashDelayFor(cell, shapeCells);
         const startTime = animNow();
-        const life = FLASH_HOLD_MS + FLASH_FADE_MS;
-        dying.push({ gfx: g, startTime, life, rotationDir: 0, isFlash: true, holdMs: FLASH_HOLD_MS });
+        dying.push({
+            gfx: g,
+            startTime,
+            life: delay + FLASH_RISE_MS + FLASH_FADE_MS,
+            rotationDir: 0,
+            isFlash: true,
+            delay,
+        });
     }
 }
 
@@ -785,14 +804,20 @@ function updateDying() {
             continue;
         }
         if (d.isFlash) {
-            // Вспышка: короткая «полка» полной яркости, затем линейное угасание
+            // Вспышка-блик: короткая задержка → быстрый набор яркости → угасание
             const elapsed = now - d.startTime;
-            const holdMs = d.holdMs || 0;
-            if (elapsed <= holdMs) {
-                d.gfx.alpha = 1;
+            const delay = d.delay || 0;
+            if (elapsed <= delay) {
+                d.gfx.alpha = 0;
             } else {
-                const fadeMs = Math.max(1, d.life - holdMs);
-                d.gfx.alpha = Math.max(0, 1 - (elapsed - holdMs) / fadeMs);
+                const ft = elapsed - delay;
+                if (ft <= FLASH_RISE_MS) {
+                    const u = ft / FLASH_RISE_MS;
+                    d.gfx.alpha = FLASH_PEAK_ALPHA * (1 - Math.pow(1 - u, 3));
+                } else {
+                    const fadeMs = Math.max(1, d.life - delay - FLASH_RISE_MS);
+                    d.gfx.alpha = FLASH_PEAK_ALPHA * Math.max(0, 1 - (ft - FLASH_RISE_MS) / fadeMs);
+                }
             }
             continue;
         }
