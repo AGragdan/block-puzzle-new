@@ -374,7 +374,7 @@ export function initUI(onRestart, onRescue) {
         showSuperPrize(superPrizeState.amount, superPrizeState.onOk);
     }
     if (prizeIntroState && prizeIntroState.visible) {
-        showPrizeIntro(prizeIntroState.onOk, { title: prizeIntroState.title, hint: prizeIntroState.hint });
+        showPrizeIntro(prizeIntroState.onOk);
     }
     if (noMovesState && noMovesState.visible) {
         showNoMovesPopup(noMovesState.onNext);
@@ -998,7 +998,8 @@ function buildRecordPopup() {
     uiLayer.addChild(recordLayer);
 }
 
-// Попап входа в призовую игру — «ПРИЗОВОЙ РЕЖИМ» + ОК.
+// Попап входа в призовую игру — надпись «Удали все блоки и получи СУПЕР ПРИЗ» + ОК
+// (другого текста нет: ни заголовка, ни подсказки).
 function buildPrizeIntroPopup() {
     const l = getLayout();
     const cx = l.boardX + l.boardPixelSize / 2;
@@ -1046,35 +1047,25 @@ function buildPrizeIntroPopup() {
     star.y = -panelH * 0.3;
     box.addChild(star);
 
-    const title = new Text({
-        text: 'ПРИЗОВОЙ РЕЖИМ',
+    // Единственный текст попапа — без заголовка и подсказки.
+    const introText = new Text({
+        text: PRIZE_INTRO_TEXT,
         style: {
             fontFamily: 'Pacifico',
-            fontSize: fieldWidth * 0.062,
+            fontSize: fieldWidth * 0.055,
             fill: HUD.text,
             align: 'center',
             fontWeight: 'bold',
+            lineHeight: fieldWidth * 0.078,
+            // Перенос по словам: на узких экранах фраза сама ляжет в две строки
+            wordWrap: true,
+            wordWrapWidth: panelW * 0.86,
             dropShadow: hudTextShadow(3, 1.5),
         },
     });
-    title.anchor.set(0.5);
-    title.y = -panelH * 0.1;
-    box.addChild(title);
-
-    const hint = new Text({
-        text: PRIZE_INTRO_DEFAULT_HINT,
-        style: {
-            fontFamily: 'Pacifico',
-            fontSize: fieldWidth * 0.036,
-            fill: HUD.textSoft,
-            align: 'center',
-            lineHeight: fieldWidth * 0.052,
-            dropShadow: hudTextShadow(2, 1),
-        },
-    });
-    hint.anchor.set(0.5);
-    hint.y = panelH * 0.08;
-    box.addChild(hint);
+    introText.anchor.set(0.5);
+    introText.y = -panelH * 0.03;
+    box.addChild(introText);
 
     const btnW = panelW * 0.5;
     const btnH = fieldWidth * 0.12;
@@ -1103,25 +1094,17 @@ function buildPrizeIntroPopup() {
     });
 
     prizeIntroLayer._box = box;
-    prizeIntroLayer._title = title;
-    prizeIntroLayer._hint = hint;
+    prizeIntroLayer._text = introText;
     uiLayer.addChild(prizeIntroLayer);
 }
 
-const PRIZE_INTRO_DEFAULT_TITLE = 'ПРИЗОВОЙ РЕЖИМ';
-const PRIZE_INTRO_DEFAULT_HINT = 'Поле усыпано блоками со звёздами.\nВ ленте 6 фигур: закройте ими вырезы,\nчтобы собрать линии. Звезда = 50, все звёзды = суперприз 1000.';
+const PRIZE_INTRO_TEXT = 'Удали все блоки и получи СУПЕР ПРИЗ';
 
-export function showPrizeIntro(onOk, options = {}) {
-    prizeIntroState = {
-        onOk: onOk || null,
-        visible: true,
-        title: options.title || PRIZE_INTRO_DEFAULT_TITLE,
-        hint: options.hint || PRIZE_INTRO_DEFAULT_HINT,
-    };
+export function showPrizeIntro(onOk) {
+    prizeIntroState = { onOk: onOk || null, visible: true };
     if (!prizeIntroLayer) return;
 
-    if (prizeIntroLayer._title) prizeIntroLayer._title.text = prizeIntroState.title;
-    if (prizeIntroLayer._hint) prizeIntroLayer._hint.text = prizeIntroState.hint;
+    if (prizeIntroLayer._text) prizeIntroLayer._text.text = PRIZE_INTRO_TEXT;
 
     prizeIntroLayer.visible = true;
     prizeIntroLayer.alpha = 0;
