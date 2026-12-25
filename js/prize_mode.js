@@ -7,8 +7,8 @@
 //     звёздами, остальные — вырезы под 6 фигур. Лента — ровно 6 фигур, без долива.
 //  3. Игрок ставит фигуры: полный ряд/столбец сгорает, каждая звезда даёт +50.
 //  4. Убрал все звёзды — СУПЕРПРИЗ 1000 и досрочный выход в обычную игру.
-//  5. Фигуры закончились (или ставить больше нечего) — выход в обычную игру без
-//     приза: пустое поле и новая лента из трёх фигур.
+//  5. Фигуры закончились (или ставить больше нечего) — попап «ХОДОВ БОЛЬШЕ НЕТ»,
+//     по «ДАЛЕЕ» выход в обычную игру без приза: пустое поле и новая лента из трёх фигур.
 //
 // Молоток в призовой игре недоступен; комбо, ценники и спецпризы не работают.
 import { app, drawBoard, drawQueue, drawBackground } from './render.js';
@@ -23,7 +23,7 @@ import { updatePrizeFx, clearPrizeFx } from './prize_fx.js';
 import { screenFlash, screenShake, floatText } from './effects.js';
 import { fxConfetti, fxRays, fxVignette } from './fx.js';
 import { playPrizeStart, playPrizeStar, playPrizeWin, playPrizeFail } from './sound.js';
-import { showSuperPrize, rebuildUI, hideSuperPrize } from './ui.js';
+import { showSuperPrize, rebuildUI, hideSuperPrize, showNoMovesPopup, hideNoMovesPopup } from './ui.js';
 
 const PRIZE_COLORS = [0xFFD24A, 0xFF3D8B, 0x36D1DC, 0x8E5BFF, 0x59E36A];
 
@@ -133,15 +133,13 @@ export function onPrizePlacement({ starCells = [] } = {}) {
     }
 
     const queue = getQueue();
-    if (queue.length === 0) {
-        // Фигуры закончились, а звёзды остались — приз не получен.
-        finishPrizeGame({ won: false });
-        return;
-    }
-
-    // Ставить больше нечего — тоже выходим, чтобы игрок не «залип».
-    if (!queue.some(s => s.isHammer || canPlaceAnywhere(s))) {
-        finishPrizeGame({ won: false });
+    // Лента пуста (поставлены все фигуры) или ставить больше нечего — ходов нет.
+    // Показываем попап «ХОДОВ БОЛЬШЕ НЕТ»; по «ДАЛЕЕ» — обычный выход без приза.
+    const noMoves = queue.length === 0
+        || !queue.some(s => s.isHammer || canPlaceAnywhere(s));
+    if (noMoves) {
+        phase = 'nomoves';
+        showNoMovesPopup(() => finishPrizeGame({ won: false }));
     }
 }
 
@@ -216,6 +214,7 @@ function finishPrizeGame({ won = false } = {}) {
 // Принудительный выход из режима (рестарт игры, «Играть снова»).
 export function stopPrizeGame() {
     hideSuperPrize();
+    hideNoMovesPopup();
     clearPrizeFx();
 
     active = false;

@@ -234,17 +234,35 @@ export function blockDie(col, row, color) {
     dying.push({ gfx: g, startTime, life, rotationDir: Math.random() < 0.5 ? -1 : 1 });
 }
 
+// ---------- ПОДСВЕТКА БЛОКОВ, С КОТОРЫХ ИДУТ ОЧКИ ----------
+// Яркая вспышка на клетках, учтённых при установке (поставленные блоки + занятые
+// соседи): белая сердцевина + цветное свечение вокруг + цветная обводка, всё
+// аддитивным смешиванием. Держится FLASH_HOLD_MS и гаснет за FLASH_FADE_MS.
+const FLASH_HOLD_MS = 140;     // полная яркость
+const FLASH_FADE_MS = 360;     // плавное угасание (всего 500 мс)
+const FLASH_CORE_ALPHA = 0.85; // белая заливка клетки
+const FLASH_GLOW_ALPHA = 0.55; // свечение вокруг клетки
+const FLASH_GLOW_PAD = 4;      // выступ свечения за клетку, px
+const FLASH_STROKE = 0.08;     // толщина цветной обводки, доля клетки
+
 export function flashCells(cells, color = 0xffffff) {
     const l = getLayout();
+    const pad = FLASH_GLOW_PAD;
     for (const cell of cells) {
         const { x, y } = cellToPixel(cell.col, cell.row);
         const g = new Graphics();
+        // Мягкое свечение вокруг клетки
+        g.roundRect(x - pad, y - pad, l.cellSize + pad * 2, l.cellSize + pad * 2, 10);
+        g.fill({ color, alpha: FLASH_GLOW_ALPHA });
+        // Яркая белая сердцевина с цветной обводкой
         g.roundRect(x + 2, y + 2, l.cellSize - 4, l.cellSize - 4, 6);
-        g.fill({ color, alpha: 0.8 });
+        g.fill({ color: 0xffffff, alpha: FLASH_CORE_ALPHA });
+        g.stroke({ color, width: l.cellSize * FLASH_STROKE, alpha: 1 });
+        g.blendMode = 'add';
         effectsLayer.addChild(g);
         const startTime = animNow();
-        const life = 400;
-        dying.push({ gfx: g, startTime, life, rotationDir: 0, isFlash: true });
+        const life = FLASH_HOLD_MS + FLASH_FADE_MS;
+        dying.push({ gfx: g, startTime, life, rotationDir: 0, isFlash: true, holdMs: FLASH_HOLD_MS });
     }
 }
 
@@ -767,7 +785,15 @@ function updateDying() {
             continue;
         }
         if (d.isFlash) {
-            d.gfx.alpha = 0.8 * (1 - t);
+            // Вспышка: короткая «полка» полной яркости, затем линейное угасание
+            const elapsed = now - d.startTime;
+            const holdMs = d.holdMs || 0;
+            if (elapsed <= holdMs) {
+                d.gfx.alpha = 1;
+            } else {
+                const fadeMs = Math.max(1, d.life - holdMs);
+                d.gfx.alpha = Math.max(0, 1 - (elapsed - holdMs) / fadeMs);
+            }
             continue;
         }
         const e = 1 - Math.pow(1 - t, 3);

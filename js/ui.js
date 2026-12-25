@@ -59,6 +59,11 @@ let superPrizeLayer = null;
 let superPrizeState = null;      // { amount, onOk, visible }
 let superPrizePopupStart = 0;    // время старта анимации появления
 
+// --- Попап «ХОДОВ БОЛЬШЕ НЕТ» (в призовой игре фигуры закончились) ---
+let noMovesLayer = null;
+let noMovesState = null;         // { onNext, visible }
+let noMovesPopupStart = 0;       // время старта анимации появления
+
 // --- Палитра HUD: тёмный оттенок цвета игрового поля + золотая отделка ---
 // Цвета карточки выводятся из theme.boardBg (у каждой темы свой тон),
 // буквы — белые с падающей тенью.
@@ -361,6 +366,7 @@ export function initUI(onRestart, onRescue) {
     buildRecordPopup();
     buildPrizeIntroPopup();
     buildSuperPrizePopup();
+    buildNoMovesPopup();
 
     // Если попап суперприза был открыт (например, resize во время приза) —
     // показываем его заново с той же суммой
@@ -369,6 +375,9 @@ export function initUI(onRestart, onRescue) {
     }
     if (prizeIntroState && prizeIntroState.visible) {
         showPrizeIntro(prizeIntroState.onOk, { title: prizeIntroState.title, hint: prizeIntroState.hint });
+    }
+    if (noMovesState && noMovesState.visible) {
+        showNoMovesPopup(noMovesState.onNext);
     }
 
     if (!uiTickerAdded) {
@@ -1300,6 +1309,115 @@ function confirmSuperPrize() {
     if (cb) cb();
 }
 
+// Попап «ХОДОВ БОЛЬШЕ НЕТ» — в призовой игре фигуры закончились (или ни одна
+// больше не встаёт), а звёзды остались. Кнопка «ДАЛЕЕ» продолжает игру как обычно.
+function buildNoMovesPopup() {
+    const l = getLayout();
+    const cx = l.boardX + l.boardPixelSize / 2;
+    const cy = l.boardY + l.boardPixelSize / 2;
+    const fieldWidth = l.boardPixelSize;
+
+    noMovesLayer = new Container();
+    noMovesLayer.visible = false;
+
+    const overlay = new Graphics();
+    overlay.rect(0, 0, l.screenW, l.screenH);
+    overlay.fill({ color: 0x2A0F4A, alpha: 0.82 });
+    overlay.eventMode = 'static';
+    overlay.on('pointerdown', (e) => e.stopPropagation());
+    noMovesLayer.addChild(overlay);
+
+    const box = new Container();
+    box.x = cx;
+    box.y = cy;
+    noMovesLayer.addChild(box);
+
+    const panelW = fieldWidth * 0.86;
+    const panelH = fieldWidth * 0.52;
+    const radius = panelH * 0.18;
+
+    drawHudPanel(box, -panelW / 2, -panelH / 2, panelW, panelH, radius);
+
+    // Свечение за заголовком
+    const glow = new Graphics();
+    glow.circle(0, -panelH * 0.14, panelW * 0.22);
+    glow.fill({ color: HUD.glow, alpha: HUD.glowAlpha * 1.2 });
+    box.addChild(glow);
+
+    const title = new Text({
+        text: 'ХОДОВ БОЛЬШЕ НЕТ',
+        style: {
+            fontFamily: 'Pacifico',
+            fontSize: fieldWidth * 0.058,
+            fill: HUD.text,
+            align: 'center',
+            fontWeight: 'bold',
+            dropShadow: hudTextShadow(3, 1.5),
+        },
+    });
+    title.anchor.set(0.5);
+    title.y = -panelH * 0.19;
+    box.addChild(title);
+
+    const btnW = panelW * 0.5;
+    const btnH = fieldWidth * 0.12;
+    const btn = makeHudButton(box, 0, panelH * 0.2, btnW, btnH, HUD.gold);
+
+    const btnText = new Text({
+        text: 'ДАЛЕЕ',
+        style: {
+            fontFamily: 'Pacifico',
+            fontSize: btnH * 0.45,
+            fill: contrastTextColor(HUD.gold),
+            align: 'center',
+            fontWeight: 'bold',
+            dropShadow: buttonTextShadow(HUD.gold),
+        },
+    });
+    btnText.anchor.set(0.5);
+    btn.addChild(btnText);
+
+    btn.eventMode = 'static';
+    btn.cursor = 'pointer';
+    btn.on('pointerdown', (e) => e.stopPropagation());
+    btn.on('pointerup', (e) => {
+        e.stopPropagation();
+        confirmNoMoves();
+    });
+
+    noMovesLayer._box = box;
+    uiLayer.addChild(noMovesLayer);
+}
+
+export function showNoMovesPopup(onNext) {
+    noMovesState = { onNext: onNext || null, visible: true };
+    if (!noMovesLayer) return;
+
+    noMovesLayer.visible = true;
+    noMovesLayer.alpha = 0;
+    noMovesLayer._box.scale.set(0.85);
+    noMovesPopupStart = performance.now();
+}
+
+export function hideNoMovesPopup() {
+    if (noMovesState) noMovesState.visible = false;
+    if (!noMovesLayer) return;
+    noMovesLayer.visible = false;
+    noMovesLayer.alpha = 1;
+    if (noMovesLayer._box) noMovesLayer._box.scale.set(1);
+    noMovesPopupStart = 0;
+}
+
+export function isNoMovesPopupVisible() {
+    return !!(noMovesLayer && noMovesLayer.visible);
+}
+
+function confirmNoMoves() {
+    const cb = noMovesState ? noMovesState.onNext : null;
+    hideNoMovesPopup();
+    if (cb) cb();
+}
+
 // Пересборка HUD и попапов: палитра панели зависит от темы и режима
 // (обычная игра / призовая). Вызывается при входе в призовую игру и на выходе.
 export function rebuildUI() {
@@ -1610,6 +1728,19 @@ function animateUI() {
             superPrizeLayer.alpha = 1;
             superPrizeLayer._box.scale.set(1);
             superPrizePopupStart = 0;
+        }
+    }
+
+    // Появление попапа «ХОДОВ БОЛЬШЕ НЕТ»
+    if (noMovesLayer && noMovesLayer.visible && noMovesPopupStart) {
+        const t = Math.min((performance.now() - noMovesPopupStart) / 200, 1);
+        const e = 1 - Math.pow(1 - t, 3);
+        noMovesLayer.alpha = e;
+        noMovesLayer._box.scale.set(0.85 + 0.15 * e);
+        if (t >= 1) {
+            noMovesLayer.alpha = 1;
+            noMovesLayer._box.scale.set(1);
+            noMovesPopupStart = 0;
         }
     }
 

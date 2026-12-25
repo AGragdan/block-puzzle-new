@@ -7,7 +7,7 @@ import { blockDie, addTextToQueue, flashCells, screenShake, screenFlash, burstPa
 import { fxRays, fxConfetti, fxVignette } from './fx.js';
 import { getCurrentTheme } from './theme.js';
 import { EFFECTS } from './settings_effects/index.js';
-import { isGameOverVisible, animateHammerToPanel, showNewRecord, isRecordVisible, showScoreGain, isSuperPrizeVisible, showPrizeIntro, isPrizeIntroVisible, beginScoreHold, endScoreHold } from './ui.js';
+import { isGameOverVisible, animateHammerToPanel, showNewRecord, isRecordVisible, showScoreGain, isSuperPrizeVisible, showPrizeIntro, isPrizeIntroVisible, isNoMovesPopupVisible, beginScoreHold, endScoreHold } from './ui.js';
 import { showPlacementScore } from './score_show.js';
 import { playPlace, playLine, playCombo, playHammer } from './sound.js';
 import { animNow } from './anim_clock.js';
@@ -323,7 +323,7 @@ export function initDrag(onPlaced) {
     app.ticker.add(animateGhost);
 
     app.stage.on('pointerdown', (e) => {
-        if (isGameOverVisible() || isRecordVisible() || isSuperPrizeVisible() || isPrizeIntroVisible()) return;
+        if (isGameOverVisible() || isRecordVisible() || isSuperPrizeVisible() || isPrizeIntroVisible() || isNoMovesPopupVisible()) return;
         if (dragging || returning) return;
 
         const queue = getQueue();
