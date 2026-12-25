@@ -74,8 +74,9 @@ const STRING_PARTIALS = [
 // Щипок нейлоновой струны: гармонические обертоны с мягкой атакой (6 мс) и
 // экспоненциальным затуханием, все через низкочастотный фильтр — он и делает
 // тембр глуховатым. Плюс короткий тихий «щелчок» пальца по струне.
-// midi — номер ноты, delay — задержка старта (с), brightness < 1 — ещё глуше.
-function playString(midi, { duration = 0.55, volume = 0.14, delay = 0, brightness = 0.8 } = {}) {
+// midi — номер ноты, delay — задержка старта (с), brightness < 1 — ещё глуше,
+// pick — громкость щелчка пальца (0 — без щелчка).
+function playString(midi, { duration = 0.55, volume = 0.14, delay = 0, brightness = 0.8, pick = 1 } = {}) {
     if (!audioCtx || isMuted || audioCtx.state !== 'running') return;
 
     const t0 = audioCtx.currentTime + delay;
@@ -110,7 +111,7 @@ function playString(midi, { duration = 0.55, volume = 0.14, delay = 0, brightnes
         osc.stop(t0 + partDur + 0.02);
     }
 
-    playPickNoise(volume * 0.3, delay);
+    playPickNoise(volume * 0.3 * pick, delay);
 }
 
 // Короткий глухой «щелчок» пальца по струне (25 мс, узкая полоса ~1.5 кГц).
@@ -182,21 +183,15 @@ export function playPlace() {
     playString(midi, { duration: 0.5, volume: 0.12, brightness: 0.7 });
 }
 
-// Убранная линия: ОДИН щипок струны (не аккорд и не несколько нот) — чуть
-// громче и с более долгим звучанием: ми первой октавы.
-export function playLine() {
-    playString(76, { duration: 0.85, volume: 0.2, brightness: 0.95 });
-}
-
-// Комбо: восходящее арпеджио щипков, тем выше, чем длиннее серия.
-export function playCombo(level) {
-    const scale = [72, 74, 76, 79, 81, 84, 86, 88];   // пентатоника вверх
-    const start = Math.min(Math.max(0, Math.floor(level) - 2), scale.length - 1);
-    const count = Math.min(3 + Math.floor(level / 2), 5);
-    for (let i = 0; i < count; i++) {
-        const midi = scale[(start + i) % scale.length];
-        playString(midi, { duration: 0.55, volume: 0.12, delay: i * 0.055, brightness: 0.85 });
-    }
+// Убранная линия: РОВНО ОДИН щипок струны — не аккорд, не арпеджио, без
+// второго звука поверх (щипок установки в этот момент не играет).
+// Тембр отличается от установки: нота ниже и звучит дольше. Чем длиннее
+// серия (comboLines), тем выше нота — по соль-мажорной пентатонике.
+const LINE_NOTES = [67, 69, 71, 74, 76];   // соль, ля, си, ре, ми (G4…E5)
+export function playLine(comboLines = 1) {
+    const n = Math.min(Math.max(1, Math.floor(comboLines) || 1), LINE_NOTES.length);
+    const midi = LINE_NOTES[n - 1];
+    playString(midi, { duration: 0.9, volume: 0.2, brightness: 0.85, pick: 0.4 });
 }
 
 // Молоток: низкий приглушённый щипок + глухой удар.

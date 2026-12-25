@@ -9,7 +9,7 @@ import { getCurrentTheme } from './theme.js';
 import { EFFECTS } from './settings_effects/index.js';
 import { isGameOverVisible, animateHammerToPanel, showNewRecord, isRecordVisible, showScoreGain, isSuperPrizeVisible, showPrizeIntro, isPrizeIntroVisible, isNoMovesPopupVisible, beginScoreHold, endScoreHold } from './ui.js';
 import { showPlacementScore } from './score_show.js';
-import { playPlace, playLine, playCombo, playHammer } from './sound.js';
+import { playPlace, playLine, playHammer } from './sound.js';
 import { animNow } from './anim_clock.js';
 import { isPrizeVisualActive } from './prize_visual.js';
 import { prizeBlockDie } from './prize_fx.js';
@@ -462,7 +462,6 @@ export function initDrag(onPlaced) {
         }
 
         if (canPlace(dragShape, col, row)) {
-            playPlace();
             const cellValue = dragShape.colorIndex + 1;
             const placedCells = [];
             for (const [dc, dr] of dragShape.cells) {
@@ -535,11 +534,14 @@ export function initDrag(onPlaced) {
                 placement: placementInfo,
             });
 
+            // Звук хода — ровно ОДИН: убрана линия — одиночный щипок «линии»
+            // (нота зависит от длины серии), иначе — щипок установки. Раньше
+            // здесь звучали сразу три источника (установка + линия + комбо),
+            // из-за чего уборка линии «тренькала».
             if (lineCount > 0) {
-                playLine();
-                if (result.comboActive) {
-                    playCombo(result.comboLines);
-                }
+                playLine(result.comboLines);
+            } else {
+                playPlace();
             }
 
             // Подсветка учтённых клеток (поставленные блоки + занятые соседи) в стиле
