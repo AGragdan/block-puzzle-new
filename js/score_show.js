@@ -4,17 +4,15 @@
 // чтобы правки тут не задевали механику установки и существующие эффекты).
 //
 // Сценарий хода (обычная игра):
-//   1. 0–250 мс — над каждым учтённым блоком всплывает «+<ценник>» (белое).
-//   2. СРАЗУ после установки в ЦЕНТРЕ поставленной фигуры рождается СУММА и
-//      СРАЗУ начинает расти (без паузы): она стартует с нуля и тут же «бежит»
-//      единичками — первое число наливается в неё к моменту, когда оно пропадёт,
-//      остальные прибавляются, когда числа на блоках пропадают (пропадать они
-//      начинают с середины процесса их появления — ≈170–210 мс, до ~950 мс).
-//   3. Значение «бежит» единичками, размер растёт (×3); рост заканчивается как
-//      и раньше — после последнего пропавшего числа.
-//   4. С середины роста сумма начинает плавно смещаться к числу счёта на панели,
-//      продолжая докручивать значение и уменьшаясь до размера числа счёта.
-//   5. Прилёт — сумма тает; после этого счёт игрока «добегает» до новой суммы
+//   1. 0–250 мс — над каждым учтённым блоком всплывает «+<ценник>» (белое);
+//      числа по одному пропадают, начиная с середины их появления
+//      (≈170–210 мс) и до ~950 мс, порядок случайный.
+//   2. СРАЗУ после установки в ЦЕНТРЕ поставленной фигуры появляется СУММА —
+//      уже с ПОЛНЫМ значением и в полном размере (×3 от 0.85 клетки), без роста
+//      и докрута.
+//   3. Сразу как появилась — сумма летит к числу счёта на панели (полёт 760 мс,
+//      кубическое сглаживание), уменьшаясь до размера числа счёта и тая на прилёте.
+//   4. Прилёт — сумма тает; после этого счёт игрока «добегает» до новой суммы
 //      (ui.js: beginScoreHold/endScoreHold — вызываются из js/drag.js).
 //
 // Все числа — БЕЛЫЕ (цвет по тиру ценника отменён). Значок 👍 (ценник ≥ 10)
@@ -29,24 +27,22 @@ import { makeIconSprite } from './effects.js';
 
 // ---- Размеры (доли клетки поля) ----
 const BLOCK_FONT = 0.4;       // шрифт «+ценник» над блоком (как было)
-const SUM_FONT = 0.85;        // шрифт суммы в начале (как было)
-const SUM_GROW_MULT = 3;      // к концу роста сумма втрое крупнее
+const SUM_FONT = 0.85;        // базовый шрифт суммы (как было)
+const SUM_SIZE_MULT = 3;      // сумма сразу показывается втрое крупнее базового шрифта
 const BLOCK_RISE = 0.2;       // доля всплытия числа над блоком (как было)
 
 // ---- Тайминги (мс от установки) ----
 const APPEAR_WINDOW = 250;    // разброс появления чисел над блоками
 const POP_MS = 130;           // «выскок» числа при появлении
 const FADE_MS = 130;          // растворение пропадающего числа
-const ADD_MS = 150;           // докрут суммы после одного пропавшего числа
-// Исчезновения начинаются с СЕРЕДИНЫ появления чисел и длятся до VANISH_TO —
-// поэтому сумма рождается и начинает расти, пока числа ещё появляются,
-// а заканчивает рост там же, где и раньше (последнее исчезновение + ADD_MS).
+// Исчезновения чисел над блоками начинаются с СЕРЕДИНЫ их появления и длятся
+// до VANISH_TO. Сама сумма от этих моментов не зависит: она появляется сразу
+// с полным значением и сразу же летит к числу счёта.
 const VANISH_FROM = APPEAR_WINDOW * 0.5;   // 125 мс — середина появления
 const VANISH_TO = 950;                     // последнее исчезновение (как было)
 const MIN_LIFE_MS = 170;                   // число должно успеть «прочитаться»
-const SPREAD_FROM_GROW = 0.5; // смещение к панели начинается с этой доли роста
-const FLY_MS = 760;           // длительность смещения к числу счёта (плавно)
-const FLY_FADE_FROM = 0.84;   // с какой доли смещения сумма начинает таять
+const FLY_MS = 760;           // полёт суммы к числу счёта — с момента появления (плавно)
+const FLY_FADE_FROM = 0.84;   // с какой доли полёта сумма начинает таять
 
 const clamp01 = (v) => (v < 0 ? 0 : v > 1 ? 1 : v);
 const easeOutCubic = (u) => 1 - Math.pow(1 - u, 3);
@@ -64,7 +60,8 @@ function getScoreSpot(l) {
     };
 }
 
-// Раскладка по времени для count чисел (порядок исчезновения случайный).
+// Раскладка по времени для count чисел над блоками (порядок исчезновения случайный).
+// Сумма от этой раскладки не зависит — она сразу с полным значением и сразу летит.
 function buildTimeline(count) {
     const n = Math.max(1, Math.floor(count) || 1);
 
@@ -82,8 +79,7 @@ function buildTimeline(count) {
         blocks.push({ appearAt: Math.random() * APPEAR_WINDOW, vanishAt: 0 });
     }
 
-    // Первое исчезающее число появляется почти сразу — сумма рождается и
-    // начинает расти уже с середины процесса появления чисел.
+    // Первое исчезающее число появляется почти сразу.
     blocks[order[0]].appearAt = Math.random() * 40;
 
     // Моменты исчезновения рассыпаны от середины появления (VANISH_FROM) до
@@ -99,50 +95,7 @@ function buildTimeline(count) {
         blocks[idx].vanishAt = Math.max(slot, blocks[idx].appearAt + MIN_LIFE_MS);
     }
 
-    let firstIndex = 0;
-    let firstVanish = Infinity;
-    let lastVanish = 0;
-    for (let i = 0; i < n; i++) {
-        if (blocks[i].vanishAt < firstVanish) {
-            firstVanish = blocks[i].vanishAt;
-            firstIndex = i;
-        }
-        if (blocks[i].vanishAt > lastVanish) lastVanish = blocks[i].vanishAt;
-    }
-
-    const growEndAt = lastVanish + ADD_MS;
-    const flyStartAt = firstVanish + (growEndAt - firstVanish) * SPREAD_FROM_GROW;
-    const flyEndAt = flyStartAt + FLY_MS;
-
-    // «Вливания» в сумму: первое число наливается сразу с момента появления
-    // (от 0) до исчезновения следующего числа, каждое следующее — от своего
-    // исчезновения до исчезновения следующего, последнее — до growEndAt.
-    // Так сумма растёт НЕПРЕРЫВНО от 0 до growEndAt (без пауз).
-    const sorted = blocks
-        .map((b, i) => ({ index: i, vanishAt: b.vanishAt }))
-        .sort((a, b) => a.vanishAt - b.vanishAt);
-    const adds = sorted.map((item, k) => ({
-        from: k === 0 ? 0 : item.vanishAt,
-        to: k === sorted.length - 1 ? growEndAt : sorted[k + 1].vanishAt,
-    }));
-
-    return { blocks, firstIndex, firstVanish, lastVanish, growEndAt, flyStartAt, flyEndAt, adds };
-}
-
-// Значение суммы в момент t. Сумма рождается сразу после установки (в центре
-// фигуры) и СРАЗУ растёт — без паузы: вливания идут одно за другим непрерывно
-// (tl.adds: первое — от 0 до исчезновения следующего числа, дальше — от
-// исчезновения к исчезновению, последнее — до конца роста). Внутри вливания
-// значение «бежит» единичками (докрут с замедлением).
-function sumValueAt(tl, perValue, t) {
-    if (t < 0) return 0;
-    let value = 0;
-    for (let i = 0; i < tl.adds.length; i++) {
-        const add = tl.adds[i];
-        if (t <= add.from) continue;
-        value += perValue * easeOutCubic(clamp01((t - add.from) / Math.max(1, add.to - add.from)));
-    }
-    return value;
+    return { blocks };
 }
 
 // Белый текст с тёмной тенью (шрифт и тень — как у прежних всплывающих чисел).
@@ -167,7 +120,7 @@ function makeText(text, fontSize) {
 }
 
 // Число с необязательным значком 👍 справа. setText переставляет значок,
-// когда ширина числа меняется («бегущие единички»).
+// если текст числа меняется (сейчас текст постоянный).
 function makeNumberNode(text, fontSize, icon) {
     const textNode = makeText(text, fontSize);
 
@@ -281,7 +234,7 @@ export function showPlacementScore({ cells, shapeCells = null, value, total, onA
         };
     });
 
-    // Центр поставленной фигуры: сумма рождается здесь и сразу растёт.
+    // Центр поставленной фигуры: сумма появляется здесь (сразу с полным значением).
     // Если клетки фигуры не передали — берём габарит учтённых клеток.
     const figure = Array.isArray(shapeCells) && shapeCells.length
         ? shapeCells
@@ -298,7 +251,6 @@ export function showPlacementScore({ cells, shapeCells = null, value, total, onA
 
     active.push({
         timeline,
-        perValue: total / list.length,
         total,
         blockValue: Math.round(value),
         icon: value >= 10 ? '👍' : null,   // ценник с пальцем — значок, как раньше
@@ -377,34 +329,32 @@ function update() {
             node.scale.set((0.62 + 0.38 * pop) * (1 - 0.28 * fade));
         }
 
-        // 2. Сумма рождается СРАЗУ после установки — в центре поставленной фигуры
+        // 2. Сумма появляется СРАЗУ после установки — в центре поставленной фигуры,
+        // уже с полным значением и в полном размере (роста нет)
         if (!a.spawned) {
-            // Текст строим сразу в финальном размере (× SUM_GROW_MULT), а масштабом
-            // узла управляем в пределах 1/SUM_GROW_MULT…1 — так надпись чёткая.
-            const fontSize = l.cellSize * SUM_FONT * SUM_GROW_MULT;
-            // Стартует с нуля и тут же растёт (значение считается ниже, в кадре)
-            const sum = makeNumberNode('+0', fontSize, a.icon);
+            // Текст строим сразу в полном размере (× SUM_SIZE_MULT); масштабом узла
+            // только уменьшаем его при полёте к счёту — так надпись чёткая.
+            const fontSize = l.cellSize * SUM_FONT * SUM_SIZE_MULT;
+            const sum = makeNumberNode(`+${Math.round(a.total)}`, fontSize, a.icon);
             sum.node.alpha = 0;
             layer.addChild(sum.node);
-            a.sum = { node: sum.node, baseHalfH: sum.textNode.height / 2, setText: sum.setText };
+            a.sum = { node: sum.node, baseHalfH: sum.textNode.height / 2 };
             a.spawned = true;
         }
 
-        // 3. Сумма: рост «бегущими единичками» и смещение к числу счёта
+        // 3. Сумма: сразу с полным значением летит к числу счёта
         if (a.sum) {
-            const { node, baseHalfH, setText } = a.sum;
-            const value = sumValueAt(tl, a.perValue, t);
-            setText(`+${Math.round(value)}`);
+            const { node, baseHalfH } = a.sum;
 
-            const frac = a.total > 0 ? clamp01(value / a.total) : 0;
-            // Появление — с первого же кадра после установки (выскок за POP_MS)
+            // Появление — с первого же кадра после установки (выскок за POP_MS),
+            // размер сразу полный (× SUM_SIZE_MULT)
             const appear = easeOutCubic(clamp01(t / POP_MS));
 
-            let scale = (1 + (SUM_GROW_MULT - 1) * frac) * (0.75 + 0.25 * appear);
+            let scale = SUM_SIZE_MULT * (0.75 + 0.25 * appear);
             let alpha = appear;
 
-            // Крупнеющую сумму держим внутри поля (не залезаем на панель и в ленту)
-            const halfH = baseHalfH * (scale / SUM_GROW_MULT);
+            // Сумму держим внутри поля (не залезаем на панель и в ленту)
+            const halfH = baseHalfH * (scale / SUM_SIZE_MULT);
             const topLimit = l.boardY + halfH + l.cellSize * 0.05;
             const bottomLimit = l.boardY + l.boardPixelSize - halfH - l.cellSize * 0.05;
             let ny = topLimit <= bottomLimit
@@ -412,30 +362,28 @@ function update() {
                 : l.boardY + l.boardPixelSize / 2;
             let nx = a.spawnX;
 
-            // С середины роста — плавно к числу счёта (значение ещё докручивается)
-            if (t >= tl.flyStartAt) {
-                const u = clamp01((t - tl.flyStartAt) / Math.max(1, tl.flyEndAt - tl.flyStartAt));
-                // Мягкий разгон и мягкое торможение (кубическое сглаживание)
-                const e = u < 0.5
-                    ? 4 * u * u * u
-                    : 1 - Math.pow(-2 * u + 2, 3) / 2;
-                const targetScale = scoreSpot.font / sumFontBase;
-                scale += (targetScale - scale) * e;
-                nx += (scoreSpot.x - nx) * e;
-                ny += (scoreSpot.y - ny) * e;
-                if (u > FLY_FADE_FROM) {
-                    alpha = Math.max(0, 1 - (u - FLY_FADE_FROM) / (1 - FLY_FADE_FROM));
-                }
+            // Полёт к числу счёта — сразу с момента появления: мягкий разгон и
+            // мягкое торможение (кубическое сглаживание)
+            const u = clamp01(t / Math.max(1, FLY_MS));
+            const e = u < 0.5
+                ? 4 * u * u * u
+                : 1 - Math.pow(-2 * u + 2, 3) / 2;
+            const targetScale = scoreSpot.font / sumFontBase;
+            scale += (targetScale - scale) * e;
+            nx += (scoreSpot.x - nx) * e;
+            ny += (scoreSpot.y - ny) * e;
+            if (u > FLY_FADE_FROM) {
+                alpha = Math.max(0, 1 - (u - FLY_FADE_FROM) / (1 - FLY_FADE_FROM));
             }
 
             node.x = nx;
             node.y = ny;
-            node.scale.set(scale / SUM_GROW_MULT);
+            node.scale.set(scale / SUM_SIZE_MULT);
             node.alpha = alpha;
         }
 
         // 4. Прилёт: сумма исчезает, счёт игрока «добегает» до новой суммы
-        if (t >= tl.flyEndAt) {
+        if (t >= FLY_MS) {
             finish(a);
             active.splice(m, 1);
             if (a.onArrive) a.onArrive();
