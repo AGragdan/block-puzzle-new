@@ -59,32 +59,41 @@ function noteFreq(midi) {
     return 440 * Math.pow(2, (midi - 69) / 12);
 }
 
-// Негармонические «обертоны» колокольчика: [отношение к основному тону,
-// амплитуда, доля длительности — высокие призвуки гаснут быстрее].
-// 2.76 и 5.4 — характерные «колокольные» соотношения: из-за них звон звучит
-// как колокольчик, а не как чистый тон.
-const BELL_PARTIALS = [
-    [1.0, 1.0, 1.0],
-    [2.0, 0.36, 0.72],
-    [2.76, 0.30, 0.52],
-    [5.4, 0.16, 0.34],
-    [8.93, 0.09, 0.22],
+// Гармонические обертоны нейлоновой струны: [номер гармоники, амплитуда,
+// доля длительности]. Высокие гармоники тихие и гаснут быстрее — звук мягкий,
+// «глуховатый», как у нейлона (а не звонкий металл).
+const STRING_PARTIALS = [
+    [1, 1.0, 1.0],
+    [2, 0.5, 0.78],
+    [3, 0.26, 0.56],
+    [4, 0.13, 0.4],
+    [5, 0.07, 0.28],
+    [6, 0.04, 0.2],
 ];
 
-// Звон колокольчика: сумма синусов-обертонов с быстрым «ударом» (4 мс) и
-// экспоненциальным затуханием. midi — номер ноты, delay — задержка старта (с),
-// brightness < 1 приглушает высокие призвуки (для низких/мягких звуков).
-function playBell(midi, { duration = 0.8, volume = 0.14, delay = 0, brightness = 1 } = {}) {
+// Щипок нейлоновой струны: гармонические обертоны с мягкой атакой (6 мс) и
+// экспоненциальным затуханием, все через низкочастотный фильтр — он и делает
+// тембр глуховатым. Плюс короткий тихий «щелчок» пальца по струне.
+// midi — номер ноты, delay — задержка старта (с), brightness < 1 — ещё глуше.
+function playString(midi, { duration = 0.55, volume = 0.14, delay = 0, brightness = 0.8 } = {}) {
     if (!audioCtx || isMuted || audioCtx.state !== 'running') return;
 
     const t0 = audioCtx.currentTime + delay;
     const base = noteFreq(midi);
 
-    for (const [ratio, amp, decay] of BELL_PARTIALS) {
-        const freq = base * ratio;
-        if (freq > 15000) continue;              // выше слышимого — не тратим голоса
+    // Тембр: срез верха тем ниже, чем ниже нота; brightness двигает его.
+    const tone = audioCtx.createBiquadFilter();
+    tone.type = 'lowpass';
+    tone.frequency.setValueAtTime(
+        Math.min(5200, (700 + base * 2.1) * (0.75 + 0.5 * brightness)), t0);
+    tone.Q.value = 0.7;
+    tone.connect(audioCtx.destination);
+
+    for (const [n, amp, decay] of STRING_PARTIALS) {
+        const freq = base * n;
+        if (freq > 12000) continue;              // выше слышимого — не тратим голоса
         const partDur = Math.max(0.08, duration * decay);
-        const peak = volume * amp * (ratio > 2 ? brightness : 1);
+        const peak = volume * amp * (n > 2 ? brightness : 1);
 
         const osc = audioCtx.createOscillator();
         osc.type = 'sine';
@@ -92,23 +101,25 @@ function playBell(midi, { duration = 0.8, volume = 0.14, delay = 0, brightness =
 
         const gain = audioCtx.createGain();
         gain.gain.setValueAtTime(0.0001, t0);
-        gain.gain.linearRampToValueAtTime(peak, t0 + 0.004);
+        gain.gain.linearRampToValueAtTime(peak, t0 + 0.006);      // мягкий щипок
         gain.gain.exponentialRampToValueAtTime(0.0001, t0 + partDur);
 
         osc.connect(gain);
-        gain.connect(audioCtx.destination);
+        gain.connect(tone);
         osc.start(t0);
         osc.stop(t0 + partDur + 0.02);
     }
+
+    playPickNoise(volume * 0.3, delay);
 }
 
-// Искристый «звон»: тихий высокочастотный шум в узкой полосе (как блеск
-// колокольчика). Заменяет прежний шум «взрыва».
-function playSparkle(duration = 0.15, volume = 0.05, delay = 0) {
-    if (!audioCtx || isMuted || audioCtx.state !== 'running') return;
+// Короткий глухой «щелчок» пальца по струне (25 мс, узкая полоса ~1.5 кГц).
+function playPickNoise(volume = 0.04, delay = 0) {
+    if (!audioCtx || isMuted || audioCtx.state !== 'running' || volume <= 0) return;
 
     const t0 = audioCtx.currentTime + delay;
-    const frames = Math.max(1, Math.floor(audioCtx.sampleRate * duration));
+    const dur = 0.025;
+    const frames = Math.max(1, Math.floor(audioCtx.sampleRate * dur));
     const buffer = audioCtx.createBuffer(1, frames, audioCtx.sampleRate);
     const data = buffer.getChannelData(0);
     for (let i = 0; i < frames; i++) data[i] = Math.random() * 2 - 1;
@@ -118,19 +129,19 @@ function playSparkle(duration = 0.15, volume = 0.05, delay = 0) {
 
     const filter = audioCtx.createBiquadFilter();
     filter.type = 'bandpass';
-    filter.frequency.setValueAtTime(6500, t0);
-    filter.Q.value = 1.2;
+    filter.frequency.setValueAtTime(1500, t0);
+    filter.Q.value = 0.8;
 
     const gain = audioCtx.createGain();
     gain.gain.setValueAtTime(volume, t0);
-    gain.gain.exponentialRampToValueAtTime(0.0001, t0 + duration);
+    gain.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
 
     source.connect(filter);
     filter.connect(gain);
     gain.connect(audioCtx.destination);
 
     source.start(t0);
-    source.stop(t0 + duration);
+    source.stop(t0 + dur);
 }
 
 // Глухой низкий удар (для молотка): короткий «проваливающийся» тон.
@@ -154,90 +165,86 @@ function playThump(duration = 0.14, volume = 0.16, delay = 0) {
     osc.stop(t0 + duration + 0.02);
 }
 
-// --- Звуковые события (мелодичные колокольчики) ---
+// --- Звуковые события (глуховатые щипки нейлоновой струны) ---
 
 // Пентатоника «до мажор»: из неё выбирается нота установки, поэтому любые
 // два хода подряд звучат согласованно и складываются в мелодию.
 const PLACE_NOTES = [72, 74, 76, 79, 81];   // до, ре, ми, соль, ля
 let lastPlaceNote = -1;
 
-// Установка фигуры: мягкий короткий колокольчик.
+// Установка фигуры: мягкий короткий щипок струны.
 export function playPlace() {
     let midi = PLACE_NOTES[Math.floor(Math.random() * PLACE_NOTES.length)];
     if (midi === lastPlaceNote) {
         midi = PLACE_NOTES[(PLACE_NOTES.indexOf(midi) + 1) % PLACE_NOTES.length];
     }
     lastPlaceNote = midi;
-    playBell(midi, { duration: 0.45, volume: 0.10, brightness: 0.8 });
+    playString(midi, { duration: 0.5, volume: 0.12, brightness: 0.7 });
 }
 
-// Убранная линия: звон двух колокольчиков квинтой + искры.
+// Убранная линия: ОДИН щипок струны (не аккорд и не несколько нот) — чуть
+// громче и с более долгим звучанием: ми первой октавы.
 export function playLine() {
-    playBell(84, { duration: 0.9, volume: 0.16 });                       // до 2-й октавы
-    playBell(91, { duration: 0.7, volume: 0.10, delay: 0.06 });         // соль
-    playSparkle(0.18, 0.05);
+    playString(76, { duration: 0.85, volume: 0.2, brightness: 0.95 });
 }
 
-// Комбо: восходящее арпеджио колокольчиков, тем выше, чем длиннее серия.
+// Комбо: восходящее арпеджио щипков, тем выше, чем длиннее серия.
 export function playCombo(level) {
     const scale = [72, 74, 76, 79, 81, 84, 86, 88];   // пентатоника вверх
     const start = Math.min(Math.max(0, Math.floor(level) - 2), scale.length - 1);
     const count = Math.min(3 + Math.floor(level / 2), 5);
     for (let i = 0; i < count; i++) {
         const midi = scale[(start + i) % scale.length];
-        playBell(midi, { duration: 0.55, volume: 0.11, delay: i * 0.055 });
+        playString(midi, { duration: 0.55, volume: 0.12, delay: i * 0.055, brightness: 0.85 });
     }
 }
 
-// Молоток: низкий «бонг» + короткий глухой удар.
+// Молоток: низкий приглушённый щипок + глухой удар.
 export function playHammer() {
-    playBell(45, { duration: 0.7, volume: 0.16, brightness: 0.7 });      // ля малой октавы
-    playThump(0.14, 0.16);
-    playSparkle(0.08, 0.04);
+    playString(45, { duration: 0.5, volume: 0.17, brightness: 0.5 });    // ля малой октавы
+    playThump(0.14, 0.15);
 }
 
-// Game Over: грустный нисходящий мотив колокольчиками (ля–фа–ре).
+// Game Over: грустный нисходящий мотив (ля–фа–ре) приглушёнными струнами.
 export function playGameOver() {
-    playBell(69, { duration: 1.0, volume: 0.15 });
-    playBell(65, { duration: 1.1, volume: 0.14, delay: 0.16 });
-    playBell(62, { duration: 1.4, volume: 0.15, delay: 0.32 });
+    playString(69, { duration: 1.0, volume: 0.15, brightness: 0.8 });
+    playString(65, { duration: 1.1, volume: 0.14, delay: 0.16, brightness: 0.8 });
+    playString(62, { duration: 1.4, volume: 0.15, delay: 0.32, brightness: 0.75 });
 }
 
 // --- Призовая игра ---
 
-// Старт призовой игры: короткая праздничная фанфара колокольчиками.
+// Старт призовой игры: короткая праздничная фанфара щипками (до–ми–соль–до).
 export function playPrizeStart() {
-    playBell(72, { duration: 0.6, volume: 0.13 });                       // до
-    playBell(76, { duration: 0.6, volume: 0.13, delay: 0.09 });          // ми
-    playBell(79, { duration: 0.7, volume: 0.14, delay: 0.18 });          // соль
-    playBell(84, { duration: 1.0, volume: 0.16, delay: 0.27 });          // до 2-й октавы
-    playSparkle(0.3, 0.05, 0.2);
+    playString(72, { duration: 0.6, volume: 0.13, brightness: 0.9 });
+    playString(76, { duration: 0.6, volume: 0.13, delay: 0.09, brightness: 0.9 });
+    playString(79, { duration: 0.7, volume: 0.14, delay: 0.18, brightness: 0.9 });
+    playString(84, { duration: 1.0, volume: 0.16, delay: 0.27, brightness: 0.95 });
 }
 
-// Убран блок со звездой: звонкий высокий колокольчик (одна из трёх нот).
+// Убран блок со звездой: один высокий щипок (одна из трёх нот).
 export function playPrizeStar() {
     const notes = [88, 91, 96];   // ми, соль, до 3-й октавы
     const midi = notes[Math.floor(Math.random() * notes.length)];
-    playBell(midi, { duration: 0.5, volume: 0.11 });
-    playSparkle(0.12, 0.04);
+    playString(midi, { duration: 0.5, volume: 0.12, brightness: 0.9 });
 }
 
-// Суперприз: восходящее арпеджио и финальный аккорд.
+// Суперприз: восходящее арпеджио и финальный аккорд «боем» (струны входят
+// чуть по очереди, как при ударе по струнам).
 export function playPrizeWin() {
     const arp = [72, 76, 79, 84, 88, 91];
     arp.forEach((midi, i) => {
-        playBell(midi, { duration: 0.8, volume: 0.12, delay: i * 0.07 });
+        playString(midi, { duration: 0.8, volume: 0.12, delay: i * 0.07, brightness: 0.9 });
     });
     const chordAt = arp.length * 0.07 + 0.05;
-    playBell(84, { duration: 1.6, volume: 0.12, delay: chordAt });
-    playBell(88, { duration: 1.6, volume: 0.10, delay: chordAt });
-    playBell(91, { duration: 1.6, volume: 0.09, delay: chordAt });
-    playSparkle(0.5, 0.05, chordAt);
+    playString(84, { duration: 1.6, volume: 0.12, delay: chordAt, brightness: 0.9 });
+    playString(88, { duration: 1.6, volume: 0.10, delay: chordAt + 0.02, brightness: 0.9 });
+    playString(91, { duration: 1.6, volume: 0.09, delay: chordAt + 0.04, brightness: 0.9 });
 }
 
 // Приз не получен: короткий нисходящий мотив (соль–ми–до).
 export function playPrizeFail() {
-    playBell(67, { duration: 0.7, volume: 0.13 });
-    playBell(64, { duration: 0.8, volume: 0.12, delay: 0.14 });
-    playBell(60, { duration: 1.1, volume: 0.13, delay: 0.28 });
+    playString(67, { duration: 0.7, volume: 0.13, brightness: 0.75 });
+    playString(64, { duration: 0.8, volume: 0.12, delay: 0.14, brightness: 0.75 });
+    playString(60, { duration: 1.1, volume: 0.13, delay: 0.28, brightness: 0.7 });
 }
