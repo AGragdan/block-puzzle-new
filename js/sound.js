@@ -185,12 +185,22 @@ export function playPlace() {
 
 // Убранная линия: РОВНО ОДИН щипок струны — не аккорд, не арпеджио, без
 // второго звука поверх (щипок установки в этот момент не играет).
-// Тембр отличается от установки: нота ниже и звучит дольше. Чем длиннее
-// серия (comboLines), тем выше нота — по соль-мажорной пентатонике.
-const LINE_NOTES = [67, 69, 71, 74, 76];   // соль, ля, си, ре, ми (G4…E5)
+// Тембр отличается от установки: нота ниже и звучит дольше.
+//
+// С ростом серии (comboLines) нота поднимается по гамме ДО МАЖОР:
+//   1..5  — соль–ля–си–до–ре (G4 A4 B4 C5 D5, ступени 5..9),
+//   с 6-й (ХИТ, 6 линий) и с 9-й (РЕКОРД) — сброс на НИЗКИЙ звук: цикл
+//   до–ре–ми первой октавы (C4 D4 E4), затем снова сброс (каждые 3 ступени:
+//   ХИТ, РЕКОРД, ТОП и т.д.) — так на длинной серии звук не уходит слишком высоко.
+const LINE_NOTES_UP = [67, 69, 71, 72, 74];   // G4 A4 B4 C5 D5 — до мажор вверх
+const LINE_NOTES_LOW = [60, 62, 64];          // C4 D4 E4 — низкий старт после ХИТ / РЕКОРД
+const LINE_RESET_FROM = 6;                    // с этой ступени серии — низкий цикл
+
 export function playLine(comboLines = 1) {
-    const n = Math.min(Math.max(1, Math.floor(comboLines) || 1), LINE_NOTES.length);
-    const midi = LINE_NOTES[n - 1];
+    const n = Math.max(1, Math.floor(comboLines) || 1);
+    const midi = n <= LINE_NOTES_UP.length
+        ? LINE_NOTES_UP[n - 1]
+        : LINE_NOTES_LOW[(n - LINE_RESET_FROM) % LINE_NOTES_LOW.length];
     playString(midi, { duration: 0.9, volume: 0.2, brightness: 0.85, pick: 0.4 });
 }
 
