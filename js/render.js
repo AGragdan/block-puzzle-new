@@ -48,11 +48,15 @@ export async function initRender() {
     app.ticker.add(animatePush);
     app.ticker.add(animateIdleShimmer);
 
-    // Таймер бездействия: любое действие указателя сбрасывает «мерцание».
+    // Таймер покоя для «гирлянды»: любое действие указателя сбрасывает его.
     lastActivityTime = animNow();
     for (const evName of ['pointerdown', 'pointermove', 'pointerup', 'pointercancel']) {
         window.addEventListener(evName, noteActivity, { passive: true });
     }
+    // Возврат фокуса/вкладки — тоже «действие»: отсчёт 5 минут начинается
+    // заново, иначе «гирлянда» вспыхнула бы сразу при возврате на страницу.
+    window.addEventListener('focus', noteActivity);
+    document.addEventListener('visibilitychange', noteActivity);
 }
 
 export function onResize(callback) {
@@ -608,96 +612,130 @@ function animatePush() {
     }
 }
 
-// ---------------- ФОНОВАЯ ПОДСВЕТКА БЛОКОВ ПРИ БЕЗДЕЙСТВИИ ----------------
-// Если игрок ~3 c ничего не делает, случайные установленные блоки заливаются
-// очень-очень прозрачной белой маской: появляется мгновенно и плавно гаснет
-// за 2 секунды. Новые блики появляются через случайный интервал 500–2000 мс,
-// не дожидаясь, пока погаснет предыдущий — получается мерцание «водной глади».
-const IDLE_DELAY_MS = 3000;         // сколько бездействовать до старта
-const GLINT_PEAK_ALPHA = 0.30;      // пиковая яркость маски (втрое ярче прежнего)
-const GLINT_RISE_MS = 180;          // плавный вход (0 → 30% пика)
-const GLINT_RISE_FRACTION = 0.3;    // после 30% роста — мгновенно к максимуму
-const GLINT_FADE_MS = 4000;         // затухание — 4 секунды
-const GLINT_SPAWN_MIN_MS = 500;     // интервал между появлениями (минимум)
-const GLINT_SPAWN_MAX_MS = 5000;    // интервал между появлениями (максимум)
+// ---------------- БЕЗДЕЙСТВИЕ: «ГИРЛЯНДА» НА БЛОКАХ ----------------
+// Если экран в фокусе и игрок ничего не делает 5 минут, ВСЕ занятые блоки
+// «вспыхивают» — каждый в своё время, со своей длительностью и яркостью, как
+// лампочки на праздничной гирлянде (ёлке). Вся «гирлянда» укладывается в ~2 с,
+// после чего снова 5 минут покоя и так далее. Любое действие игрока гасит
+// «гирлянду» и начинает отсчёт заново. Блик — как у «играющей» линии (белый
+// внутри контура блока, отступ 4 px) и той же яркости: пик 0.62 = WAVE_MAX_ALPHA.
+const IDLE_DELAY_MS = 5 * 60 * 1000;   // 5 минут покоя до «гирлянды»
+const GARLAND_TOTAL_MS = 2000;         // вся «гирлянда» — около 2 секунд
+const GARLAND_PULSE_MIN_MS = 280;      // длительность одной вспышки (нижняя граница)
+const GARLAND_PULSE_MAX_MS = 520;      // ...и верхняя (комфортный темп, без частого мелькания)
+const GARLAND_PEAK_ALPHA = 0.62;       // пик яркости — как у линии (WAVE_MAX_ALPHA)
+const GARLAND_PEAK_JITTER = 0.35;      // разброс яркости: 0.65…1.0 от пика
+const GARLAND_DOUBLE_CHANCE = 0.3;     // у части блоков — второй короткий «подмиг»
+const GARLAND_INSET = 4;               // блик внутри контура блока (как WAVE_INSET)
+const GARLAND_RADIUS = 5;              // скругление блика (как у волны)
+const GARLAND_RISE_FRACTION = 0.3;     // доля вспышки на разгон (остальное — угасание)
 
 let lastActivityTime = 0;
-let glintNextSpawn = 0;
-const idleGlints = [];             // { gfx, key, startTime }
+let garlandNextAt = 0;                 // раньше этого времени новую «гирлянду» не запускаем
+const idleGlints = [];                 // активные «огоньки»: { gfx, key, startTime, delay, pulseMs, peak }
 
 function destroyGlint(g) {
     if (g.gfx.parent) g.gfx.parent.removeChild(g.gfx);
     if (!g.gfx.destroyed) g.gfx.destroy();
 }
 
-// Отметить любое действие игрока: гасим блики и сбрасываем таймер бездействия.
+// Отметить любое действие игрока: гасим «огоньки» и сбрасываем таймер покоя.
 export function noteActivity() {
     lastActivityTime = animNow();
     for (const g of idleGlints) destroyGlint(g);
     idleGlints.length = 0;
-    glintNextSpawn = 0;
+    garlandNextAt = 0;
 }
 
-// Один блик: весь блок заливается едва заметной белой маской. Появление —
-// мгновенное (alpha сразу = GLINT_PEAK_ALPHA), затем линейное убывание.
-function spawnGlint() {
-    const allKeys = [];
-    for (const k of blockRefs.keys()) allKeys.push(k);
-    if (allKeys.length === 0) return;
+// Экран в фокусе? В фоне (другая вкладка/свёрнутое окно) «гирлянду» не запускаем.
+function isScreenFocused() {
+    if (typeof document === 'undefined') return true;
+    if (document.hidden) return false;
+    if (typeof document.hasFocus === 'function' && !document.hasFocus()) return false;
+    return true;
+}
 
-    // не накладываем второй блик на блок, который уже подсвечен
-    const busy = new Set(idleGlints.map(g => g.key));
-    const free = allKeys.filter(k => !busy.has(k));
-    const pool = free.length ? free : allKeys;
-    const key = pool[Math.floor(Math.random() * pool.length)];
+// Огибающая одного «огонька»: мягкий быстрый разгон (30 % времени) и плавное
+// угасание (70 %) — лампочка вспыхнула и погасла. Возвращает 0…1.
+function garlandEnvelope(el, pulseMs) {
+    if (el <= 0 || el >= pulseMs) return 0;
+    const riseMs = pulseMs * GARLAND_RISE_FRACTION;
+    if (el < riseMs) {
+        const u = el / riseMs;
+        return 1 - (1 - u) * (1 - u);         // ease-out к пику
+    }
+    const u = (el - riseMs) / (pulseMs - riseMs);
+    return (1 - u) * (1 - u);                 // плавное угасание
+}
 
+// Один «огонёк» на блоке: белый блик внутри контура (как у «играющей» линии).
+function spawnGarlandGlint(key, now, delay, pulseMs, peak) {
     const comma = key.indexOf(',');
     const c = parseInt(key.slice(0, comma), 10);
     const r = parseInt(key.slice(comma + 1), 10);
     const l = getLayout();
-    const size = l.cellSize - 4;
     const { x, y } = cellToPixel(c, r);
-    const radius = Math.max(3, size * 0.16);
+    const size = l.cellSize - GARLAND_INSET * 2;
 
     const g = new Graphics();
-    g.roundRect(x + 2, y + 2, size, size, radius);
+    g.roundRect(x + GARLAND_INSET, y + GARLAND_INSET, size, size, GARLAND_RADIUS);
     g.fill({ color: 0xffffff, alpha: 1 });
-    g.alpha = 0;                   // стартует с нуля, растёт плавно
+    g.alpha = 0;
     effectsLayer.addChild(g);
-    idleGlints.push({ gfx: g, key, startTime: animNow() });
+    idleGlints.push({ gfx: g, key, startTime: now, delay, pulseMs, peak });
+}
+
+// Запуск «гирлянды»: каждому занятому блоку — своё время вспышки, своя
+// длительность и своя яркость; часть блоков «подмигивает» второй раз.
+function startGarland(now) {
+    const keys = [];
+    for (const k of blockRefs.keys()) keys.push(k);
+    if (keys.length === 0) return;
+
+    for (const key of keys) {
+        const pulseMs = GARLAND_PULSE_MIN_MS
+            + Math.random() * (GARLAND_PULSE_MAX_MS - GARLAND_PULSE_MIN_MS);
+        const delay = Math.random() * Math.max(0, GARLAND_TOTAL_MS - pulseMs);
+        const peak = GARLAND_PEAK_ALPHA * (1 - GARLAND_PEAK_JITTER * Math.random());
+        spawnGarlandGlint(key, now, delay, pulseMs, peak);
+
+        if (Math.random() < GARLAND_DOUBLE_CHANCE) {
+            const secondMs = GARLAND_PULSE_MIN_MS * 0.8
+                + Math.random() * (GARLAND_PULSE_MAX_MS - GARLAND_PULSE_MIN_MS) * 0.6;
+            const minStart = delay + pulseMs + 80;       // с паузой после первой вспышки
+            const maxStart = GARLAND_TOTAL_MS - secondMs;
+            if (minStart < maxStart) {
+                const secondDelay = minStart + Math.random() * (maxStart - minStart);
+                const secondPeak = GARLAND_PEAK_ALPHA * (1 - GARLAND_PEAK_JITTER * Math.random());
+                spawnGarlandGlint(key, now, secondDelay, secondMs, secondPeak);
+            }
+        }
+    }
 }
 
 function animateIdleShimmer() {
     const now = animNow();
 
-    // Жизненный цикл блика: плавный вход 0→30% пика (GLINT_RISE_MS), затем
-    // мгновенный скачок до 100%, затем линейное затухание (GLINT_FADE_MS).
-    const life = GLINT_RISE_MS + GLINT_FADE_MS;
+    // Обновляем активные «огоньки» (до задержки и после конца вспышки — 0).
     for (let i = idleGlints.length - 1; i >= 0; i--) {
         const g = idleGlints[i];
         const el = now - g.startTime;
-        if (el >= life) {
+        if (el >= g.delay + g.pulseMs) {
             destroyGlint(g);
             idleGlints.splice(i, 1);
             continue;
         }
-        let a;
-        if (el < GLINT_RISE_MS) {
-            const u = el / GLINT_RISE_MS;
-            a = GLINT_PEAK_ALPHA * GLINT_RISE_FRACTION * (u * u);   // плавный старт до 30%
-        } else {
-            const d = (el - GLINT_RISE_MS) / GLINT_FADE_MS;         // 0..1
-            a = GLINT_PEAK_ALPHA * (1 - d);                         // мгновенно к максимуму, затем спад
-        }
-        g.gfx.alpha = a;
+        g.gfx.alpha = g.peak * garlandEnvelope(el - g.delay, g.pulseMs);
     }
 
-    if (now - lastActivityTime < IDLE_DELAY_MS) return;   // игрок активен
-    if (blockRefs.size === 0) return;                     // нечего подсвечивать
-    if (now < glintNextSpawn) return;
+    if (now < garlandNextAt) return;                        // пауза после прошлой «гирлянды»
+    if (now - lastActivityTime < IDLE_DELAY_MS) return;     // игрок активен
+    if (blockRefs.size === 0) return;                       // нечего подсвечивать
+    if (isPrizeVisualActive()) return;                      // в призовой игре не запускаем
+    if (!isScreenFocused()) return;                         // вкладка/окно не в фокусе
 
-    spawnGlint();
-    glintNextSpawn = now + GLINT_SPAWN_MIN_MS + Math.random() * (GLINT_SPAWN_MAX_MS - GLINT_SPAWN_MIN_MS);
+    startGarland(now);
+    garlandNextAt = now + GARLAND_TOTAL_MS + IDLE_DELAY_MS; // снова пауза 5 минут
 }
 
 export function drawBoard() {
