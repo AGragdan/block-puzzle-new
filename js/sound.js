@@ -227,21 +227,25 @@ export function playPrizeStart() {
     playString(84, { duration: 1.0, volume: 0.16, delay: 0.27, brightness: 0.95 });
 }
 
-// Убран блок со звездой: один высокий щипок (одна из трёх нот).
-export function playPrizeStar() {
-    const notes = [88, 91, 96];   // ми, соль, до 3-й октавы
-    const midi = notes[Math.floor(Math.random() * notes.length)];
-    playString(midi, { duration: 0.5, volume: 0.12, brightness: 0.9 });
+// Установка фигуры в призовой игре: 6 фигур — 6 звуков, каждый следующий
+// выше по тону (гамма до мажор от до первой октавы: C5 D5 E5 F5 G5 A5).
+// Номер устанавливаемой фигуры (1..6) передаёт drag.js.
+const PRIZE_PLACE_NOTES = [72, 74, 76, 77, 79, 81];
+export function playPrizePlace(step = 1) {
+    const n = Math.min(Math.max(1, Math.floor(step) || 1), PRIZE_PLACE_NOTES.length);
+    playString(PRIZE_PLACE_NOTES[n - 1], { duration: 0.6, volume: 0.13, brightness: 0.9 });
 }
 
 // Суперприз: восходящее арпеджио и финальный аккорд «боем» (струны входят
-// чуть по очереди, как при ударе по струнам).
+// чуть по очереди, как при ударе по струнам). Начинается с задержкой
+// PRIZE_WIN_DELAY — чтобы не накладываться на звук последней (6-й) установки.
+const PRIZE_WIN_DELAY = 0.35;
 export function playPrizeWin() {
     const arp = [72, 76, 79, 84, 88, 91];
     arp.forEach((midi, i) => {
-        playString(midi, { duration: 0.8, volume: 0.12, delay: i * 0.07, brightness: 0.9 });
+        playString(midi, { duration: 0.8, volume: 0.12, delay: PRIZE_WIN_DELAY + i * 0.07, brightness: 0.9 });
     });
-    const chordAt = arp.length * 0.07 + 0.05;
+    const chordAt = PRIZE_WIN_DELAY + arp.length * 0.07 + 0.05;
     playString(84, { duration: 1.6, volume: 0.12, delay: chordAt, brightness: 0.9 });
     playString(88, { duration: 1.6, volume: 0.10, delay: chordAt + 0.02, brightness: 0.9 });
     playString(91, { duration: 1.6, volume: 0.09, delay: chordAt + 0.04, brightness: 0.9 });

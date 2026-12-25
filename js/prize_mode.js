@@ -22,7 +22,7 @@ import {
 import { updatePrizeFx, clearPrizeFx } from './prize_fx.js';
 import { screenFlash, screenShake, floatText } from './effects.js';
 import { fxConfetti, fxRays, fxVignette } from './fx.js';
-import { playPrizeStart, playPrizeStar, playPrizeWin, playPrizeFail } from './sound.js';
+import { playPrizeStart, playPrizeWin, playPrizeFail } from './sound.js';
 import { showSuperPrize, rebuildUI, hideSuperPrize, showNoMovesPopup, hideNoMovesPopup } from './ui.js';
 
 const PRIZE_COLORS = [0xFFD24A, 0xFF3D8B, 0x36D1DC, 0x8E5BFF, 0x59E36A];
@@ -154,8 +154,6 @@ function awardStars(cells) {
         const { x, y } = cellToPixel(cell.col, cell.row);
         floatText(x + l.cellSize / 2, y + l.cellSize * 0.35, `+${STAR_POINTS}`, PRIZE_GOLD, 0.5, 0.6);
     }
-
-    playPrizeStar();
 }
 
 

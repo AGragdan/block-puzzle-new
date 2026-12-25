@@ -9,11 +9,11 @@ import { getCurrentTheme } from './theme.js';
 import { EFFECTS } from './settings_effects/index.js';
 import { isGameOverVisible, animateHammerToPanel, showNewRecord, isRecordVisible, showScoreGain, isSuperPrizeVisible, showPrizeIntro, isPrizeIntroVisible, isNoMovesPopupVisible, beginScoreHold, endScoreHold } from './ui.js';
 import { showPlacementScore } from './score_show.js';
-import { playPlace, playLine, playHammer } from './sound.js';
+import { playPlace, playLine, playPrizePlace, playHammer } from './sound.js';
 import { animNow } from './anim_clock.js';
 import { isPrizeVisualActive } from './prize_visual.js';
 import { prizeBlockDie } from './prize_fx.js';
-import { isStar } from './prize_field.js';
+import { isStar, PRIZE_QUEUE_SIZE } from './prize_field.js';
 import { isPrizeModeActive, isPrizeTrigger, startPrizeGame, onPrizePlacement } from './prize_mode.js';
 
 let ghost = null;
@@ -534,11 +534,15 @@ export function initDrag(onPlaced) {
                 placement: placementInfo,
             });
 
-            // Звук хода — ровно ОДИН: убрана линия — одиночный щипок «линии»
-            // (нота зависит от длины серии), иначе — щипок установки. Раньше
-            // здесь звучали сразу три источника (установка + линия + комбо),
-            // из-за чего уборка линии «тренькала».
-            if (lineCount > 0) {
+            // Звук хода — ровно ОДИН:
+            //  • призовая игра — каждая установка выше по тону (6 фигур → 6 нот);
+            //    шаг = сколько фигур уже стоит (лента ещё содержит эту фигуру);
+            //  • убрана линия — одиночный щипок «линии» (нота зависит от серии);
+            //  • иначе — щипок установки.
+            if (anyPrize) {
+                const step = PRIZE_QUEUE_SIZE - getQueue().length + 1;
+                playPrizePlace(step);
+            } else if (lineCount > 0) {
                 playLine(result.comboLines);
             } else {
                 playPlace();
