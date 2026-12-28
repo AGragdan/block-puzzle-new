@@ -2,13 +2,13 @@ import { Graphics } from '../libs/pixi.min.mjs';
 import { app, queueLayer, drawHighlight, clearHighlight, getShapeColor, getCellColor, drawQueue, flashQueueInvalid, shrinkGrowPlacedShape, setPushTarget, clearPush, drawHammer } from './render.js';
 import { getLayout, BOARD_SIZE, getQueueSlotCenter, getQueueSlotAt } from './layout.js';
 import { getAt, removeAt, getQueue, replaceWithHammer } from './pieces.js';
-import { getCell, setCell, findFullLines, clearLines, awardPoints, calcPlacementScore, wouldClearLines, getHasHammer, setHasHammer, isGameStuck, clearArea3x3, getComboLines, isShapeLocked, LINE_CLEAR_POINTS } from './core.js';
-import { blockDie, addTextToQueue, flashCells, screenShake, screenFlash, burstParticles, shockwave, getTagIconTier } from './effects.js';
+import { getCell, setCell, findFullLines, clearLines, awardPoints, addSpecialPoints, calcPlacementScore, wouldClearLines, getHasHammer, setHasHammer, isGameStuck, clearArea3x3, getComboLines, isShapeLocked, LINE_CLEAR_POINTS } from './core.js';
+import { blockDie, addTextToQueue, setSpecialPointsHandler, flashCells, screenShake, screenFlash, burstParticles, shockwave, getTagIconTier } from './effects.js';
 import { fxRays, fxConfetti, fxVignette } from './fx.js';
 import { getCurrentTheme } from './theme.js';
 import { EFFECTS } from './settings_effects/index.js';
-import { isGameOverVisible, animateHammerToPanel, showNewRecord, isRecordVisible, showScoreGain, isSuperPrizeVisible, showPrizeIntro, isPrizeIntroVisible, isNoMovesPopupVisible, beginScoreHold, endScoreHold } from './ui.js';
-import { showPlacementScore, showLineBonus } from './score_show.js';
+import { isGameOverVisible, animateHammerToPanel, showNewRecord, isRecordVisible, showScoreGain, isSuperPrizeVisible, showPrizeIntro, isPrizeIntroVisible, isNoMovesPopupVisible, beginScoreHold, endScoreHold, drawUI } from './ui.js';
+import { showPlacementScore, showLineBonus, showSpecialPoints } from './score_show.js';
 import { playPlace, playLine, playPrizePlace, playHammer } from './sound.js';
 import { animNow } from './anim_clock.js';
 import { isPrizeVisualActive } from './prize_visual.js';
@@ -321,6 +321,27 @@ export function initDrag(onPlaced) {
     app.stage.eventMode = 'static';
     app.stage.hitArea = app.screen;
     app.ticker.add(animateGhost);
+
+    // Очки спец-надписи («+100» из «СУПЕР+100»): когда надпись начинает
+    // уменьшаться и улетать к индикатору комбо, число отсоединяется и летит
+    // к счёту своей дугой (js/score_show.js). Начисляем очки по прилёте.
+    setSpecialPointsHandler((payload) => {
+        showSpecialPoints({
+            text: payload.text,
+            color: payload.color,
+            x: payload.x,
+            y: payload.y,
+            fontSize: payload.fontSize,
+            scale: payload.scale,
+            onArrive: () => {
+                const res = addSpecialPoints(payload.points);
+                drawUI();
+                if (res.newRecord && !isSuperPrizeVisible() && !isPrizeModeActive()) {
+                    showNewRecord();
+                }
+            },
+        });
+    });
 
     app.stage.on('pointerdown', (e) => {
         if (isGameOverVisible() || isRecordVisible() || isSuperPrizeVisible() || isPrizeIntroVisible() || isNoMovesPopupVisible()) return;
@@ -635,13 +656,15 @@ export function initDrag(onPlaced) {
                     }
 
                     // Очки серии прибавляем к самой надписи: «СУПЕР+100».
-                    // При старте полёта на панель очки убираются (летит «СУПЕР»).
+                    // Когда надпись начинает уменьшаться и улетать, число
+                    // отсоединяется и летит к счёту своей дугой (начисление — по
+                    // прилёте), а слово летит к индикатору комбо, как раньше.
                     addTextToQueue(
                         `${result.specialText}+${result.specialPoints}`,
                         specialColor,
                         'special',
                         textDelay,
-                        { specialWord: result.specialText }
+                        { specialWord: result.specialText, points: result.specialPoints }
                     );
                     textDelay += 400;
                 }

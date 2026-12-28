@@ -574,6 +574,13 @@ export function setSpecialFlyTargetGetter(fn) { specialFlyTargetGetter = fn; }
 let specialFlyLayer = null;
 export function setSpecialFlyLayer(layer) { specialFlyLayer = layer; }
 
+// Очки спец-надписи («+100» из «СУПЕР+100»): когда надпись начинает уменьшаться
+// и улетать, число отсоединяется и летит к счёту своей дугой, а слово летит к
+// индикатору комбо, как раньше. Обработчик задаётся из js/drag.js (там — показ
+// полёта через js/score_show.js и начисление очков по прилёте).
+let specialPointsHandler = null;
+export function setSpecialPointsHandler(fn) { specialPointsHandler = fn; }
+
 // Основная функция добавления текста в очередь
 // type: 'line' | 'special' | 'bonus'
 // posY: смещение по Y от центра (для special)
@@ -634,9 +641,50 @@ export function addTextToQueue(text, color, type, delay, extra = {}) {
         fadeDuration: TEXT_FADE_DEFAULT,
         type,
         specialWord: extra.specialWord || null,
+        points: extra.points || 0,   // очки спецприза («+100» из «СУПЕР+100»)
     });
 }
 
+
+// Отсоединить очки от спец-надписи: слово остаётся лететь к индикатору комбо
+// (без скачка — компенсируем сдвигом стартовой точки), а число «+100» уходит
+// обработчику: он показывает полёт к счёту по дуге и начисляет очки по прилёте.
+function detachSpecialPoints(item) {
+    const t = item.specialTextNode;
+    const g = item.gfx;
+    const scale = g ? g.scale.x : 1;
+
+    const fullWidth = t.width;
+    const probe = new Text({ text: item.specialWord, style: item.specialStyle });
+    const wordWidth = probe.width;
+    probe.destroy({ texture: true });
+    const numberWidth = Math.max(0, fullWidth - wordWidth);
+
+    const startX = item.special ? item.special.startX : item.x;
+    const startY = item.special ? item.special.startY : item.y;
+
+    // Где было число — справа от слова (в координатах сцены, с учётом масштаба)
+    const numberX = startX + (wordWidth / 2) * scale;
+    const numberY = startY;
+
+    // Слово остаётся на своём месте (раньше оно было левее числа)
+    t.text = item.specialWord;
+    if (item.special) item.special.startX = startX - (numberWidth / 2) * scale;
+
+    item.specialDetached = true;
+
+    if (specialPointsHandler) {
+        specialPointsHandler({
+            points: item.points,
+            text: `+${item.points}`,
+            color: item.color,
+            x: numberX,
+            y: numberY,
+            fontSize: item.specialFontSize,
+            scale,
+        });
+    }
+}
 
 // Спец-надпись: «поп» (0 → POP_MS), затем плавный полёт к цели на панели с
 // уменьшением масштаба (POP_MS → total). В последние ~18% — лёгкое растворение.
@@ -646,8 +694,16 @@ function updateSpecialText(item, elapsed) {
     const total = POP_MS + FLY_MS;
     if (elapsed >= total) return true;
 
-    // Очки убираем в КОНЦЕ полёта — почти у самой панели (долетает уже слово).
-    if (!item.specialTrimmed && elapsed >= POP_MS + FLY_MS * 0.9 && item.specialWord && item.specialTextNode) {
+    // Начало полёта: число отсоединяется от надписи и летит к счёту своей дугой
+    // (js/score_show.js), слово продолжает путь к индикатору комбо как раньше.
+    if (!item.specialDetached && elapsed >= POP_MS
+        && item.points > 0 && item.specialWord && item.specialTextNode) {
+        detachSpecialPoints(item);
+    }
+
+    // Без очков (запасной вариант) слово отделяем в конце полёта, как раньше.
+    if (!item.specialTrimmed && item.points <= 0
+        && elapsed >= POP_MS + FLY_MS * 0.9 && item.specialWord && item.specialTextNode) {
         item.specialTextNode.text = item.specialWord;
         item.specialTrimmed = true;
     }
@@ -730,6 +786,8 @@ function updateTextQueue() {
                 item.gfx = wrap;
                 item.special = { startX: item.x, startY: item.y };
                 item.specialTextNode = t;
+                item.specialStyle = style;       // для замера ширины слова при отсоединении
+                item.specialFontSize = fontSize;
             } else {
                 t.x = item.x;
                 t.y = item.y;

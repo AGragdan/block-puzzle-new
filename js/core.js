@@ -271,10 +271,11 @@ export function awardPoints(cellsToPlace, linesCleared, removedCount, tagMultipl
     // В призовой игре (noCombo) линии очков не дают — там платят за звёзды.
     const linePoints = noCombo ? 0 : linesCleared * LINE_CLEAR_POINTS;
 
-    // Обычная игра: итог = базовая сумма за установку + очки за линии +
-    // бонусы цепочки (СУПЕР+). Множитель комбо и бонус «за факт комбо»
-    // не начисляются.
-    const gained = base + linePoints + specialPoints;
+    // Сразу начисляется база за установку + очки за линии. Очки спецприза
+    // (СУПЕР+100, МЕГА+200 …) в gained НЕ входят: они начисляются отдельно —
+    // в момент, когда число долетает до счёта (addSpecialPoints, вызов по
+    // прилёте из js/drag.js). Множитель комбо и бонус «за факт комбо» отменены.
+    const gained = base + linePoints;
 
     totalScore += gained;
     let newRecord = false;
@@ -301,6 +302,31 @@ export function awardPoints(cellsToPlace, linesCleared, removedCount, tagMultipl
         comboActive,
         comboText,
         scoredCells,
+        totalScore,
+        bestScore,
+        newRecord,
+    };
+}
+
+// Начислить очки спецприза (СУПЕР+100, МЕГА+200 …). Вызывается, когда число
+// отсоединилось от спец-надписи и долетело до счёта (js/drag.js → onArrive).
+// Рекорд и оповещение «Новый рекорд» — по тем же правилам, что в awardPoints.
+export function addSpecialPoints(amount) {
+    const add = Math.max(0, Math.floor(amount) || 0);
+    let newRecord = false;
+    if (add > 0) {
+        totalScore += add;
+        if (totalScore > bestScore) {
+            bestScore = totalScore;
+            saveBestScore();
+        }
+        if (!recordNotified && sessionStartBest > 0 && totalScore > sessionStartBest) {
+            recordNotified = true;
+            newRecord = true;
+        }
+    }
+    return {
+        gained: add,
         totalScore,
         bestScore,
         newRecord,

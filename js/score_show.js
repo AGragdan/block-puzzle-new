@@ -56,6 +56,11 @@ const FLY_FADE_FROM = 0.84;   // с какой доли полёта сумма 
 const LINE_BONUS_FONT = SUM_FONT * 2;     // шрифт «+50» (меньше суммы ×3)
 const LINE_BONUS_COLOR = 0xFFD86B;        // слегка золотистый
 const LINE_BONUS_DELAY = 260;             // появляется позже суммы за установку
+const LINE_BONUS_STAGGER = 220;           // разнос по времени, если линий за ход несколько
+
+// ---- Очки спецприза (СУПЕР+100, МЕГА+200 …): число отсоединяется от надписи ----
+const SPECIAL_POINTS_FLY_MS = 760;        // полёт числа к счёту (как у остальных очков)
+const SPECIAL_POINTS_ARC = 0.22;          // изгиб дуги (доля длины пути «число → счёт»)
 
 const clamp01 = (v) => (v < 0 ? 0 : v > 1 ? 1 : v);
 const easeOutCubic = (u) => 1 - Math.pow(1 - u, 3);
@@ -203,6 +208,7 @@ function disposeNode(node) {
 // ---------- СЛОЙ, ТИКЕР, СОСТОЯНИЕ ----------
 const active = [];        // идущие показы очков за установку
 const lineBonuses = [];   // «+50» за убранные линии (летят к числу счёта)
+const specialFlights = []; // числа спецпризов («+100» от «СУПЕР+100») летят к счёту
 let layer = null;         // собственный слой: в uiLayer сразу после floatLayer
 let tickerAdded = false;
 
@@ -325,7 +331,8 @@ export function showLineBonus({ lines, points, shapeCells = null, onArrive = nul
     const sumCenter = getFigureCenter(shapeCells);
     const nodes = [];
 
-    for (const line of list) {
+    for (let i = 0; i < list.length; i++) {
+        const line = list[i];
         const node = makeText(`+${value}`, fontPx, LINE_BONUS_COLOR);
 
         // «Прямо над линией», внутри поля и не в точке рождения суммы за установку.
@@ -341,10 +348,62 @@ export function showLineBonus({ lines, points, shapeCells = null, onArrive = nul
         node.x = x;
         node.y = y;
         layer.addChild(node);
-        nodes.push({ node, fontPx, startX: x, startY: y });
+        // При нескольких линиях за ход надписи появляются с разносом по времени.
+        nodes.push({ node, fontPx, startX: x, startY: y, delay: LINE_BONUS_DELAY + i * LINE_BONUS_STAGGER });
     }
 
-    lineBonuses.push({ nodes, startTime: animNow(), onArrive });
+    // Показ завершён, когда долетит последняя надпись.
+    const endTime = LINE_BONUS_DELAY + (list.length - 1) * LINE_BONUS_STAGGER + FLY_MS;
+    lineBonuses.push({ nodes, startTime: animNow(), endTime, onArrive });
+}
+
+// Очки спецприза: число («+100» от «СУПЕР+100») отсоединяется от улетающей
+// надписи (само слово летит к индикатору комбо, как раньше) и летит к числу
+// счёта по плавной дуге (квадратичная кривая), уменьшаясь до размера счёта и
+// тая на прилёте. onArrive — момент начисления очков (вызывает js/drag.js).
+// text — «+100», color — цвет обводки надписи, fontSize — размер шрифта числа
+// (как у надписи), x/y — точка отсоединения, scale — масштаб в этот момент.
+export function showSpecialPoints({ text, color, fontSize, x, y, scale = 1, onArrive = null }) {
+    const value = typeof text === 'string' ? text : '';
+    if (!value) {
+        if (onArrive) onArrive();
+        return;
+    }
+
+    attachLayer();
+    ensureTicker();
+
+    const node = new Text({
+        text: value,
+        style: {
+            fontFamily: 'Pacifico',
+            fontSize,
+            fill: 0xffffff,
+            stroke: { color, width: Math.max(2, fontSize * 0.07), join: 'round' },
+            dropShadow: {
+                color: 0x000000,
+                alpha: 0.55,
+                blur: 6,
+                distance: 2,
+                angle: Math.PI / 2,
+            },
+        },
+    });
+    node.anchor.set(0.5);
+    node.x = x;
+    node.y = y;
+    node.scale.set(scale);
+    layer.addChild(node);
+
+    specialFlights.push({
+        node,
+        startTime: animNow(),
+        startX: x,
+        startY: y,
+        baseFont: fontSize,
+        startScale: scale,
+        onArrive,
+    });
 }
 
 // Полный сброс показа (новая игра в js/main.js). Незавершённые анимации убираем,
@@ -364,11 +423,17 @@ export function resetScoreShow() {
             if (anim.onArrive) anim.onArrive();
         }
     }
+    // Числа спецприза в полёте: при сбросе (новая игра) просто убираем —
+    // начислять их уже некуда, счёт обнулён, onArrive не вызываем.
+    if (specialFlights.length) {
+        const list = specialFlights.splice(0);
+        for (const f of list) disposeNode(f.node);
+    }
 }
 
 // Один кадр анимации. Время — animNow() (на паузе «Нового рекорда» замирает).
 function update() {
-    if (!active.length && !lineBonuses.length) return;
+    if (!active.length && !lineBonuses.length && !specialFlights.length) return;
 
     if (layer && layer.parent !== uiLayer) attachLayer();
 
@@ -483,44 +548,94 @@ function update() {
     // ---- Очки за убранные линии: «+50» над линиями ----
     // Появляются позже суммы (LINE_BONUS_DELAY) и летят к числу счёта той же
     // анимацией: «выскок», кубическое сглаживание, уменьшение до размера числа
-    // счёта, растворение с FLY_FADE_FROM полёта.
+    // счёта, растворение с FLY_FADE_FROM полёта. У каждой линии своя задержка
+    // (LINE_BONUS_DELAY + i × LINE_BONUS_STAGGER) — при нескольких линиях за ход
+    // надписи появляются не одновременно.
     for (let m = lineBonuses.length - 1; m >= 0; m--) {
         const b = lineBonuses[m];
         const t = now - b.startTime;
-        const delay = LINE_BONUS_DELAY;
 
-        if (t >= delay) {
-            for (const item of b.nodes) {
-                const { node } = item;
-                const lt = t - delay;
-                const appear = easeOutCubic(clamp01(lt / POP_MS));
-                const u = clamp01(lt / Math.max(1, FLY_MS));
-                const e = u < 0.5
-                    ? 4 * u * u * u
-                    : 1 - Math.pow(-2 * u + 2, 3) / 2;
-
-                const targetScale = scoreSpot.font / item.fontPx;
-                let scale = 0.75 + 0.25 * appear;
-                scale += (targetScale - scale) * e;
-
-                let alpha = appear;
-                if (u > FLY_FADE_FROM) {
-                    alpha = Math.max(0, 1 - (u - FLY_FADE_FROM) / (1 - FLY_FADE_FROM));
-                }
-
-                node.x = item.startX + (scoreSpot.x - item.startX) * e;
-                node.y = item.startY + (scoreSpot.y - item.startY) * e;
-                node.scale.set(scale);
-                node.alpha = alpha;
+        for (const item of b.nodes) {
+            const { node } = item;
+            if (!node) continue;
+            const lt = t - item.delay;
+            if (lt < 0) continue;                 // ещё не появилось (alpha 0)
+            if (lt >= FLY_MS) {                   // эта надпись уже прилетела
+                disposeNode(node);
+                item.node = null;
+                continue;
             }
+
+            const appear = easeOutCubic(clamp01(lt / POP_MS));
+            const u = clamp01(lt / Math.max(1, FLY_MS));
+            const e = u < 0.5
+                ? 4 * u * u * u
+                : 1 - Math.pow(-2 * u + 2, 3) / 2;
+
+            const targetScale = scoreSpot.font / item.fontPx;
+            let scale = 0.75 + 0.25 * appear;
+            scale += (targetScale - scale) * e;
+
+            let alpha = appear;
+            if (u > FLY_FADE_FROM) {
+                alpha = Math.max(0, 1 - (u - FLY_FADE_FROM) / (1 - FLY_FADE_FROM));
+            }
+
+            node.x = item.startX + (scoreSpot.x - item.startX) * e;
+            node.y = item.startY + (scoreSpot.y - item.startY) * e;
+            node.scale.set(scale);
+            node.alpha = alpha;
         }
 
-        // Прилёт (после задержки и полёта): «+50» исчезает, счёт продолжает ждать
-        // остальные надписи (или «добегает», если это была последняя).
-        if (t >= delay + FLY_MS) {
+        // Прилёт последней надписи: «+50» исчезают, счёт «добегает» (или ждёт
+        // остальные показы — сумму за установку, числа спецпризов).
+        if (t >= b.endTime) {
             finishLineBonus(b);
             lineBonuses.splice(m, 1);
             if (b.onArrive) b.onArrive();
+        }
+    }
+
+    // ---- Очки спецприза: число летит к счёту по плавной дуге ----
+    // Квадратичная кривая: начало (где число отсоединилось от надписи) →
+    // контрольная точка вбок от прямой «начало → счёт» → число счёта. Мягкое
+    // кубическое сглаживание, уменьшение до размера счёта, растворение в конце;
+    // по прилёте — onArrive (там очки начисляются).
+    for (let m = specialFlights.length - 1; m >= 0; m--) {
+        const f = specialFlights[m];
+        const t = now - f.startTime;
+        const u = clamp01(t / Math.max(1, SPECIAL_POINTS_FLY_MS));
+        const e = u < 0.5
+            ? 4 * u * u * u
+            : 1 - Math.pow(-2 * u + 2, 3) / 2;
+
+        const ex = scoreSpot.x;
+        const ey = scoreSpot.y;
+        const dx = ex - f.startX;
+        const dy = ey - f.startY;
+        const dist = Math.hypot(dx, dy) || 1;
+        const bend = dist * SPECIAL_POINTS_ARC;
+        // Перпендикуляр к прямой «начало → счёт» (для пути вверх — вбок)
+        const cx = (f.startX + ex) / 2 + (-dy / dist) * bend;
+        const cy = (f.startY + ey) / 2 + (dx / dist) * bend;
+
+        const v = 1 - e;
+        f.node.x = v * v * f.startX + 2 * v * e * cx + e * e * ex;
+        f.node.y = v * v * f.startY + 2 * v * e * cy + e * e * ey;
+
+        const targetScale = scoreSpot.font / f.baseFont;
+        f.node.scale.set(f.startScale + (targetScale - f.startScale) * e);
+
+        let alpha = 1;
+        if (u > FLY_FADE_FROM) {
+            alpha = Math.max(0, 1 - (u - FLY_FADE_FROM) / (1 - FLY_FADE_FROM));
+        }
+        f.node.alpha = alpha;
+
+        if (t >= SPECIAL_POINTS_FLY_MS) {
+            disposeNode(f.node);
+            specialFlights.splice(m, 1);
+            if (f.onArrive) f.onArrive();
         }
     }
 }
