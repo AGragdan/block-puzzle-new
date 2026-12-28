@@ -223,6 +223,9 @@ export const SPECIAL_REWARDS = [
     { name: 'ТОП',      points: 5000 },
 ];
 
+// Очки за убранную линию (обычная игра): +50 за каждую линию.
+export const LINE_CLEAR_POINTS = 50;
+
 export function awardPoints(cellsToPlace, linesCleared, removedCount, tagMultiplier = 1, options = {}) {
     const noCombo = !!options.noCombo;      // призовая игра: бонусные цепочки не действуют
     // Фиксированные очки за ход (призовая игра): заменяют обычную формулу.
@@ -264,9 +267,14 @@ export function awardPoints(cellsToPlace, linesCleared, removedCount, tagMultipl
         comboLines = 0;
     }
 
-    // Обычная игра: итог = базовая сумма за установку + бонусы цепочки (СУПЕР+).
-    // Множитель комбо и бонус «за факт комбо» не начисляются.
-    const gained = base + specialPoints;
+    // Очки за убранные линии: +LINE_CLEAR_POINTS за каждую линию (обычная игра).
+    // В призовой игре (noCombo) линии очков не дают — там платят за звёзды.
+    const linePoints = noCombo ? 0 : linesCleared * LINE_CLEAR_POINTS;
+
+    // Обычная игра: итог = базовая сумма за установку + очки за линии +
+    // бонусы цепочки (СУПЕР+). Множитель комбо и бонус «за факт комбо»
+    // не начисляются.
+    const gained = base + linePoints + specialPoints;
 
     totalScore += gained;
     let newRecord = false;
@@ -285,7 +293,7 @@ export function awardPoints(cellsToPlace, linesCleared, removedCount, tagMultipl
         gained,
         tagMultiplier: mult,
         bonusPoints,
-        bonusPoints,
+        linePoints,
         specialActive,
         specialText,
         specialPoints,

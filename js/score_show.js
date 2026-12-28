@@ -14,9 +14,14 @@
 //      кубическое сглаживание), уменьшаясь до размера числа счёта и тая на прилёте.
 //   4. Прилёт — сумма тает; после этого счёт игрока «добегает» до новой суммы
 //      (ui.js: beginScoreHold/endScoreHold — вызываются из js/drag.js).
+//   5. Если ход убрал линию(и) — над каждой убранной линией чуть позже суммы
+//      (LINE_BONUS_DELAY) появляется слегка золотистое «+50» (по одному на
+//      линию, в стороне от точки рождения суммы) и летит к числу счёта той же
+//      анимацией; счёт ждёт и его прилёта.
 //
-// Все числа — БЕЛЫЕ (цвет по тиру ценника отменён). Значок 👍 (ценник ≥ 10)
-// берётся готовым цветным эмодзи из js/effects.js (makeIconSprite, только чтение).
+// Все числа очков за установку — БЕЛЫЕ (цвет по тиру ценника отменён); «+50»
+// за линию — золотистое. Значок 👍 (ценник ≥ 10) берётся готовым цветным
+// эмодзи из js/effects.js (makeIconSprite, только чтение).
 
 import { Container, Text } from '../libs/pixi.min.mjs';
 import { app, floatLayer } from './render.js';
@@ -24,6 +29,7 @@ import { uiLayer } from './ui.js';
 import { getLayout, cellToPixel } from './layout.js';
 import { animNow } from './anim_clock.js';
 import { makeIconSprite } from './effects.js';
+import { getLineBonusSpot } from './line_bonus_layout.js';
 
 // ---- Размеры (доли клетки поля) ----
 const BLOCK_FONT = 0.4;       // шрифт «+ценник» над блоком (как было)
@@ -44,6 +50,13 @@ const MIN_LIFE_MS = 170;                   // число должно успет
 const FLY_MS = 760;           // полёт суммы к числу счёта — с момента появления (плавно)
 const FLY_FADE_FROM = 0.84;   // с какой доли полёта сумма начинает таять
 
+// ---- Очки за убранные линии: «+50» над каждой линией ----
+// (позиция надписи — js/line_bonus_layout.js: над линией, внутри поля, не в
+// точке рождения суммы за установку)
+const LINE_BONUS_FONT = SUM_FONT * 2;     // шрифт «+50» (меньше суммы ×3)
+const LINE_BONUS_COLOR = 0xFFD86B;        // слегка золотистый
+const LINE_BONUS_DELAY = 260;             // появляется позже суммы за установку
+
 const clamp01 = (v) => (v < 0 ? 0 : v > 1 ? 1 : v);
 const easeOutCubic = (u) => 1 - Math.pow(1 - u, 3);
 
@@ -57,6 +70,25 @@ function getScoreSpot(l) {
         x: l.boardX + l.boardPixelSize / 2,
         y: panelMargin + panelH * 0.58,
         font: l.cellSize * 0.95,
+    };
+}
+
+// Центр фигуры по габариту её клеток ([col, row]) — в пикселях поля.
+// Нужен для суммы за установку (здесь она рождается) и для того, чтобы «+50»
+// за линию не появилось в той же точке.
+function getFigureCenter(cells) {
+    if (!Array.isArray(cells) || !cells.length) return null;
+    const l = getLayout();
+    let minC = Infinity, maxC = -Infinity, minR = Infinity, maxR = -Infinity;
+    for (const [c, r] of cells) {
+        if (c < minC) minC = c;
+        if (c > maxC) maxC = c;
+        if (r < minR) minR = r;
+        if (r > maxR) maxR = r;
+    }
+    return {
+        x: l.boardX + ((minC + maxC + 1) / 2) * l.cellSize,
+        y: l.boardY + ((minR + maxR + 1) / 2) * l.cellSize,
     };
 }
 
@@ -98,14 +130,15 @@ function buildTimeline(count) {
     return { blocks };
 }
 
-// Белый текст с тёмной тенью (шрифт и тень — как у прежних всплывающих чисел).
-function makeText(text, fontSize) {
+// Текст с тёмной тенью (шрифт и тень — как у прежних всплывающих чисел).
+// fill — цвет заливки (по умолчанию белый; «+50» за линию — золотистый).
+function makeText(text, fontSize, fill = 0xffffff) {
     const node = new Text({
         text,
         style: {
             fontFamily: 'Pacifico',
             fontSize,
-            fill: 0xffffff,
+            fill,
             dropShadow: {
                 color: 0x000000,
                 alpha: 0.6,
@@ -168,8 +201,9 @@ function disposeNode(node) {
 }
 
 // ---------- СЛОЙ, ТИКЕР, СОСТОЯНИЕ ----------
-const active = [];      // идущие показы очков
-let layer = null;       // собственный слой: в uiLayer сразу после floatLayer
+const active = [];        // идущие показы очков за установку
+const lineBonuses = [];   // «+50» за убранные линии (летят к числу счёта)
+let layer = null;         // собственный слой: в uiLayer сразу после floatLayer
 let tickerAdded = false;
 
 // Слой должен быть выше панели (HUD), но ниже попапов — поэтому ставим его
@@ -201,6 +235,12 @@ function finish(anim) {
         disposeNode(anim.sum.node);
         anim.sum = null;
     }
+}
+
+// Убрать надписи «+50» одного показа очков за линии.
+function finishLineBonus(anim) {
+    for (const item of anim.nodes) disposeNode(item.node);
+    anim.nodes.length = 0;
 }
 
 // Показ очков за установку фигуры.
@@ -239,15 +279,12 @@ export function showPlacementScore({ cells, shapeCells = null, value, total, onA
     const figure = Array.isArray(shapeCells) && shapeCells.length
         ? shapeCells
         : list.map((cell) => [cell.col, cell.row]);
-    let minC = Infinity, maxC = -Infinity, minR = Infinity, maxR = -Infinity;
-    for (const [c, r] of figure) {
-        if (c < minC) minC = c;
-        if (c > maxC) maxC = c;
-        if (r < minR) minR = r;
-        if (r > maxR) maxR = r;
-    }
-    const spawnX = l.boardX + ((minC + maxC + 1) / 2) * l.cellSize;
-    const spawnY = l.boardY + ((minR + maxR + 1) / 2) * l.cellSize;
+    const center = getFigureCenter(figure) || {
+        x: l.boardX + l.boardPixelSize / 2,
+        y: l.boardY + l.boardPixelSize / 2,
+    };
+    const spawnX = center.x;
+    const spawnY = center.y;
 
     active.push({
         timeline,
@@ -265,20 +302,73 @@ export function showPlacementScore({ cells, shapeCells = null, value, total, onA
     });
 }
 
+// Очки за убранные линии: над каждой убранной линией появляется «+50»
+// (слегка золотистым) — чуть позже суммы за установку — и летит к числу счёта
+// той же анимацией: кубическое сглаживание, уменьшение до размера числа счёта,
+// растворение на прилёте. lines — [{ type: 'row' | 'col', index }] (индекс строки
+// или столбца поля), points — очки за одну линию, shapeCells — клетки
+// поставленной фигуры (там рождается сумма — «+50» не должно появиться в той же
+// точке), onArrive — вызов по прилёту (один на весь показ).
+export function showLineBonus({ lines, points, shapeCells = null, onArrive = null }) {
+    const list = Array.isArray(lines) ? lines : [];
+    const value = Math.round(points) || 0;
+    if (!list.length || value <= 0) {
+        if (onArrive) onArrive();
+        return;
+    }
+
+    attachLayer();
+    ensureTicker();
+
+    const l = getLayout();
+    const fontPx = l.cellSize * LINE_BONUS_FONT;
+    const sumCenter = getFigureCenter(shapeCells);
+    const nodes = [];
+
+    for (const line of list) {
+        const node = makeText(`+${value}`, fontPx, LINE_BONUS_COLOR);
+
+        // «Прямо над линией», внутри поля и не в точке рождения суммы за установку.
+        const { x, y } = getLineBonusSpot({
+            line,
+            layout: l,
+            halfW: node.width / 2,
+            halfH: node.height / 2,
+            sumCenter,
+        });
+
+        node.alpha = 0;
+        node.x = x;
+        node.y = y;
+        layer.addChild(node);
+        nodes.push({ node, fontPx, startX: x, startY: y });
+    }
+
+    lineBonuses.push({ nodes, startTime: animNow(), onArrive });
+}
+
 // Полный сброс показа (новая игра в js/main.js). Незавершённые анимации убираем,
 // но их onArrive всё равно вызываем — иначе счёт мог бы остаться «в ожидании».
 export function resetScoreShow() {
-    if (!active.length) return;
-    const list = active.splice(0);
-    for (const anim of list) {
-        finish(anim);
-        if (anim.onArrive) anim.onArrive();
+    if (active.length) {
+        const list = active.splice(0);
+        for (const anim of list) {
+            finish(anim);
+            if (anim.onArrive) anim.onArrive();
+        }
+    }
+    if (lineBonuses.length) {
+        const list = lineBonuses.splice(0);
+        for (const anim of list) {
+            finishLineBonus(anim);
+            if (anim.onArrive) anim.onArrive();
+        }
     }
 }
 
 // Один кадр анимации. Время — animNow() (на паузе «Нового рекорда» замирает).
 function update() {
-    if (!active.length) return;
+    if (!active.length && !lineBonuses.length) return;
 
     if (layer && layer.parent !== uiLayer) attachLayer();
 
@@ -387,6 +477,50 @@ function update() {
             finish(a);
             active.splice(m, 1);
             if (a.onArrive) a.onArrive();
+        }
+    }
+
+    // ---- Очки за убранные линии: «+50» над линиями ----
+    // Появляются позже суммы (LINE_BONUS_DELAY) и летят к числу счёта той же
+    // анимацией: «выскок», кубическое сглаживание, уменьшение до размера числа
+    // счёта, растворение с FLY_FADE_FROM полёта.
+    for (let m = lineBonuses.length - 1; m >= 0; m--) {
+        const b = lineBonuses[m];
+        const t = now - b.startTime;
+        const delay = LINE_BONUS_DELAY;
+
+        if (t >= delay) {
+            for (const item of b.nodes) {
+                const { node } = item;
+                const lt = t - delay;
+                const appear = easeOutCubic(clamp01(lt / POP_MS));
+                const u = clamp01(lt / Math.max(1, FLY_MS));
+                const e = u < 0.5
+                    ? 4 * u * u * u
+                    : 1 - Math.pow(-2 * u + 2, 3) / 2;
+
+                const targetScale = scoreSpot.font / item.fontPx;
+                let scale = 0.75 + 0.25 * appear;
+                scale += (targetScale - scale) * e;
+
+                let alpha = appear;
+                if (u > FLY_FADE_FROM) {
+                    alpha = Math.max(0, 1 - (u - FLY_FADE_FROM) / (1 - FLY_FADE_FROM));
+                }
+
+                node.x = item.startX + (scoreSpot.x - item.startX) * e;
+                node.y = item.startY + (scoreSpot.y - item.startY) * e;
+                node.scale.set(scale);
+                node.alpha = alpha;
+            }
+        }
+
+        // Прилёт (после задержки и полёта): «+50» исчезает, счёт продолжает ждать
+        // остальные надписи (или «добегает», если это была последняя).
+        if (t >= delay + FLY_MS) {
+            finishLineBonus(b);
+            lineBonuses.splice(m, 1);
+            if (b.onArrive) b.onArrive();
         }
     }
 }

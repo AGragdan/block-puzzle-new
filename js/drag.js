@@ -2,13 +2,13 @@ import { Graphics } from '../libs/pixi.min.mjs';
 import { app, queueLayer, drawHighlight, clearHighlight, getShapeColor, getCellColor, drawQueue, flashQueueInvalid, shrinkGrowPlacedShape, setPushTarget, clearPush, drawHammer } from './render.js';
 import { getLayout, BOARD_SIZE, getQueueSlotCenter, getQueueSlotAt } from './layout.js';
 import { getAt, removeAt, getQueue, replaceWithHammer } from './pieces.js';
-import { getCell, setCell, findFullLines, clearLines, awardPoints, calcPlacementScore, wouldClearLines, getHasHammer, setHasHammer, isGameStuck, clearArea3x3, getComboLines, isShapeLocked } from './core.js';
+import { getCell, setCell, findFullLines, clearLines, awardPoints, calcPlacementScore, wouldClearLines, getHasHammer, setHasHammer, isGameStuck, clearArea3x3, getComboLines, isShapeLocked, LINE_CLEAR_POINTS } from './core.js';
 import { blockDie, addTextToQueue, flashCells, screenShake, screenFlash, burstParticles, shockwave, getTagIconTier } from './effects.js';
 import { fxRays, fxConfetti, fxVignette } from './fx.js';
 import { getCurrentTheme } from './theme.js';
 import { EFFECTS } from './settings_effects/index.js';
 import { isGameOverVisible, animateHammerToPanel, showNewRecord, isRecordVisible, showScoreGain, isSuperPrizeVisible, showPrizeIntro, isPrizeIntroVisible, isNoMovesPopupVisible, beginScoreHold, endScoreHold } from './ui.js';
-import { showPlacementScore } from './score_show.js';
+import { showPlacementScore, showLineBonus } from './score_show.js';
 import { playPlace, playLine, playPrizePlace, playHammer } from './sound.js';
 import { animNow } from './anim_clock.js';
 import { isPrizeVisualActive } from './prize_visual.js';
@@ -584,6 +584,22 @@ export function initDrag(onPlaced) {
                     onArrive: endScoreHold,
                 });
                 beginScoreHold();
+
+                // Очки за убранные линии (+50 за каждую): над каждой убранной
+                // линией чуть позже суммы за установку появляется золотистое «+50»
+                // и летит к числу счёта той же анимацией. Счёт ждёт и его прилёта.
+                if (lineCount > 0 && result.linePoints > 0) {
+                    beginScoreHold();
+                    showLineBonus({
+                        lines: [
+                            ...rows.map((r) => ({ type: 'row', index: r })),
+                            ...cols.map((c) => ({ type: 'col', index: c })),
+                        ],
+                        points: LINE_CLEAR_POINTS,
+                        shapeCells: placedCells,
+                        onArrive: endScoreHold,
+                    });
+                }
             }
 
             let textDelay = 400;
