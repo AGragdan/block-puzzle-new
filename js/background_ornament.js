@@ -13,11 +13,15 @@ export const ORNAMENT_ALPHA_DARK_MIN = 0.08;
 export const ORNAMENT_ALPHA_DARK_MAX = 0.14;
 export const ORNAMENT_ALPHA_LIGHT_MIN = 0.55;
 export const ORNAMENT_ALPHA_LIGHT_MAX = 0.8;
-export const ORNAMENT_SHAPE_H = 1 / 4.5;  // базовая высота фигуры ≈ H/4.5
-export const ORNAMENT_H_MIN = 0.9;        // разброс высоты 0.9–1.05 от базы →
-export const ORNAMENT_H_MAX = 1.05;       //   по высоте экрана помещается ≤ 5 фигур
+export const ORNAMENT_SHAPE_H = 1 / 5;    // высота фигуры у нижнего края (s = 1) ≈ H/5
+export const ORNAMENT_H_MIN = 1.0;        // разброс высоты 1.0–1.12 от базы →
+export const ORNAMENT_H_MAX = 1.12;       //   у нижнего края по высоте помещается ≤ 5 фигур
 export const ORNAMENT_GAP = 0.4;          // зазор от колонки игры (клетки поля)
 export const ORNAMENT_PAD = 0.18;         // отступ от краёв (доли клетки фигуры)
+// Перспектива: фигуры лежат на наклонной плоскости, уходящей вдаль (вверх):
+// к линии горизонта они меньше и сильнее сжаты по вертикали.
+export const ORNAMENT_HORIZON = -0.3;     // линия горизонта выше экрана (доли H)
+export const ORNAMENT_SQUASH = 0.7;       // сжатие по Y (наклон плоскости: у низа) — 0.7
 const PANEL_MARGIN_CELLS = 0.4;           // как panelMargin в js/ui.js (HUD шире поля)
 const MIN_SHAPE_H = 3;                    // в орнамент идут только крупные фигуры:
 const MAX_SHAPE_H = 4;                    //   высота 3–4 клетки
@@ -35,6 +39,14 @@ function colorLuma(color) {
 // theme.backgroundGradient). На светлом фоне белому орнаменту нужна альфа выше.
 export function isLightBackground(top, bottom) {
     return (colorLuma(top) + colorLuma(bottom)) / 2 > 0.5;
+}
+
+// Перспективный масштаб на высоте y: у нижнего края экрана s = 1 (ближний
+// план), к линии горизонта (выше верха экрана, ORNAMENT_HORIZON·H) фигуры
+// уменьшаются — плоскость «уходит вдаль».
+export function ornamentScaleAt(y, height) {
+    const yh = height * ORNAMENT_HORIZON;
+    return Math.max(0.05, (y - yh) / (height - yh));
 }
 
 // Детерминированный ГПСЧ (mulberry32) — одинаковый узор при одном размере экрана.
@@ -72,10 +84,14 @@ function rectsOverlap(a, b, margin) {
 }
 
 // Возвращает список фигур орнамента:
-//   [{ cells, cell, x, y, alpha, w, h }]
+//   [{ cells, cell, x, y, w, h, scaleX, scaleY, alpha }]
 // cells — клетки фигуры [[c, r]] (0..w-1, 0..h-1, с возможным зеркалом),
-// cell — размер клетки фигуры в пикселях, x/y — левый верхний угол фигуры,
-// w/h — габарит фигуры в пикселях, alpha — прозрачность белого.
+// cell — базовая клетка фигуры на «ближней плоскости» (до перспективы), px,
+// x/y — левый верхний угол фигуры на экране, w/h — её габарит на экране (px),
+// scaleX/scaleY — перспективный масштаб в этой точке (scaleY = scaleX·SQUASH),
+// alpha — прозрачность белого. Чтобы нарисовать фигуру: клетки рисуются в
+// локальных координатах от базовой клетки cell, затем Graphics.scale = (scaleX,
+// scaleY) и position = (x, y).
 // width/height — размер экрана; cellSize/boardX/boardPixelSize — из js/layout.js;
 // shapes — набор фигур (js/pieces.js getShapes()); light — светлая ли тема
 // (isLightBackground): от этого зависит прозрачность белого орнамента.
@@ -109,26 +125,35 @@ export function buildOrnament({ width, height, cellSize, boardX, boardPixelSize,
     for (const zone of zones) {
         const zoneW = zone.x1 - zone.x0;
         // Сколько фигур в зоне: по площади, но немного — «чтобы не рябило»
-        const target = Math.max(2, Math.min(5, Math.round((zoneW * H) / (0.22 * H * H))));
+        // (чуть больше, чем в первой версии: 4 на сторону на 1920×1080).
+        const target = Math.max(2, Math.min(7, Math.round((zoneW * H) / (0.15 * H * H))));
         const placed = [];
 
-        for (let attempt = 0; attempt < target * 18 && placed.length < target; attempt++) {
+        for (let attempt = 0; attempt < target * 20 && placed.length < target; attempt++) {
             const sh = pool[Math.floor(rand() * pool.length)];
             const mirror = rand() < 0.5;
             const cells = mirror ? sh.cells.map(([c, r]) => [sh.w - 1 - c, r]) : sh.cells;
 
-            // Высота фигуры ≈ H/4.5 (с разбросом 0.9–1.05) → по высоте экрана
-            // помещается не больше ~5 фигур.
-            const shapeH = H * ORNAMENT_SHAPE_H * (ORNAMENT_H_MIN + rand() * (ORNAMENT_H_MAX - ORNAMENT_H_MIN));
-            const cw = shapeH / sh.h;        // клетка фигуры, px
-            const w = sh.w * cw;
-            const h = shapeH;
+            // Высота у «ближнего края» (низ экрана, масштаб s = 1) ≈ H/5 →
+            // у низа по высоте помещается не больше 5 фигур.
+            const nearH = H * ORNAMENT_SHAPE_H
+                * (ORNAMENT_H_MIN + rand() * (ORNAMENT_H_MAX - ORNAMENT_H_MIN));
+            // Базовая клетка на плоскости (до сжатия перспективой): к горизонту
+            // фигура уменьшается по X и сильнее сжимается по Y.
+            const cell0 = nearH / (sh.h * ORNAMENT_SQUASH);
+
+            const cy = H * (0.06 + rand() * 0.88);        // центр фигуры по высоте
+            const s = ornamentScaleAt(cy, H);             // 1 у низа, меньше к горизонту
+            const cw = cell0 * s;                         // клетка на экране в этой точке
+            const w = sh.w * cell0 * s;
+            const h = sh.h * cell0 * s * ORNAMENT_SQUASH;
+
             const pad = cw * ORNAMENT_PAD;
             if (w > zoneW - pad * 2) continue;
+            if (cy - h / 2 < pad || cy + h / 2 > H - pad) continue;
 
             const x = zone.x0 + pad + rand() * Math.max(0, zoneW - w - pad * 2);
-            const y = pad + rand() * Math.max(0, H - h - pad * 2);
-
+            const y = cy - h / 2;
             const rect = { x, y, w, h };
             if (placed.some((p) => rectsOverlap(p, rect, cw * 0.5))) continue;
             placed.push(rect);
@@ -136,7 +161,14 @@ export function buildOrnament({ width, height, cellSize, boardX, boardPixelSize,
             const aMin = light ? ORNAMENT_ALPHA_LIGHT_MIN : ORNAMENT_ALPHA_DARK_MIN;
             const aMax = light ? ORNAMENT_ALPHA_LIGHT_MAX : ORNAMENT_ALPHA_DARK_MAX;
             const alpha = aMin + rand() * (aMax - aMin);
-            out.push({ cells, cell: cw, x, y, w, h, alpha });
+            out.push({
+                cells,
+                cell: cell0,                    // базовая клетка (до перспективы), px
+                x, y, w, h,                     // экранный прямоугольник (с перспективой)
+                scaleX: s,                      // перспективный масштаб по X в этой точке
+                scaleY: s * ORNAMENT_SQUASH,    // по Y — ещё и сжатие «наклонной плоскости»
+                alpha,
+            });
         }
     }
 

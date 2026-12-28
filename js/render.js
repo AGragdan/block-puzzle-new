@@ -111,6 +111,9 @@ export function drawBackground() {
 // gradientColors — { top, bottom } текущего фона: на светлой теме (paper) белое
 // на почти белом почти не видно, поэтому там альфа выше и добавляется тонкий
 // контур в тон поля (theme.boardBg), чтобы фигуры читались.
+// Перспектива: каждая фигура рисуется в локальных координатах и ставится со
+// своим масштабом (scaleX, scaleY) — к горизонту меньше и сильнее сжата по Y,
+// как будто фигуры лежат на наклонной плоскости, уходящей вдаль.
 function drawBackgroundOrnament(gradientColors) {
     const l = getLayout();
     const theme = getCurrentTheme();
@@ -127,15 +130,15 @@ function drawBackgroundOrnament(gradientColors) {
     });
     if (!items.length) return;
 
-    const g = new Graphics();
     for (const item of items) {
+        const g = new Graphics();
         const cw = item.cell;
         const radius = cw * 0.16;
         const inset = cw * 0.03;
         for (const [c, r] of item.cells) {
             g.roundRect(
-                item.x + c * cw + inset,
-                item.y + r * cw + inset,
+                c * cw + inset,
+                r * cw + inset,
                 cw - inset * 2,
                 cw - inset * 2,
                 radius
@@ -147,8 +150,10 @@ function drawBackgroundOrnament(gradientColors) {
                 g.stroke({ color: theme.boardBg, alpha: 0.55, width: Math.max(1, cw * 0.03) });
             }
         }
+        g.scale.set(item.scaleX, item.scaleY);
+        g.position.set(item.x, item.y);
+        bgLayer.addChild(g);
     }
-    bgLayer.addChild(g);
 }
 
 export function getShapeColor(shape) {
