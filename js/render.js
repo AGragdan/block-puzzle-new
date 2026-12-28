@@ -1,7 +1,8 @@
 import { Application, Graphics, Container, Text, FillGradient } from '../libs/pixi.min.mjs';
 import { BOARD_SIZE, QUEUE_COLS, getLayout, cellToPixel, getQueueSlotCenter, getQueueSlotCount } from './layout.js';
 import { getGrid, getHasHammer, isShapeLocked } from './core.js';
-import { getQueue, PRICE_TAG_MAX } from './pieces.js';
+import { getQueue, getShapes, PRICE_TAG_MAX } from './pieces.js';
+import { buildOrnament } from './background_ornament.js';
 import { getCurrentTheme } from './theme.js';
 import {
     isPrizeVisualActive, getPrizeCellColor, getStarTint, drawGemBlock, drawStarBlock,
@@ -94,6 +95,47 @@ export function drawBackground() {
     const g = new Graphics();
     g.rect(0, 0, app.screen.width, app.screen.height);
     g.fill(gradient);
+    bgLayer.addChild(g);
+
+    // По бокам от колонки игры — фоновый орнамент из фигур набора (на широком
+    // экране; в призовой игре он не нужен — там своя праздничная палитра).
+    if (!isPrizeVisualActive()) drawBackgroundOrnament();
+}
+
+// Фоновый орнамент: крупные полупрозрачные белые фигуры из нашего набора
+// («обои») — только слева и справа от колонки игры (поле + HUD-панель).
+// Раскладку считает js/background_ornament.js (без Pixi): она же гарантирует,
+// что на телефоне, где места по бокам нет, орнамент не рисуется; а по высоте
+// экрана помещается не больше ~5 фигур. Узор детерминирован по размеру экрана,
+// поэтому не «прыгает» при перерисовке фона.
+function drawBackgroundOrnament() {
+    const l = getLayout();
+    const items = buildOrnament({
+        width: app.screen.width,
+        height: app.screen.height,
+        cellSize: l.cellSize,
+        boardX: l.boardX,
+        boardPixelSize: l.boardPixelSize,
+        shapes: getShapes(),
+    });
+    if (!items.length) return;
+
+    const g = new Graphics();
+    for (const item of items) {
+        const cw = item.cell;
+        const radius = cw * 0.16;
+        const inset = cw * 0.03;
+        for (const [c, r] of item.cells) {
+            g.roundRect(
+                item.x + c * cw + inset,
+                item.y + r * cw + inset,
+                cw - inset * 2,
+                cw - inset * 2,
+                radius
+            );
+            g.fill({ color: 0xffffff, alpha: item.alpha });
+        }
+    }
     bgLayer.addChild(g);
 }
 
