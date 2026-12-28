@@ -16,6 +16,9 @@ android/zip-main.js
 # APK binaries (rebuild with android/build-debug.ps1)
 apk/*.apk
 
+# Local Yandex Games build (overlay + zip archive), not part of the repo
+yandex/
+
 # IDE
 .idea/
 js/.idea/

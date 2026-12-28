@@ -23,17 +23,27 @@ export function initSound() {
     window.addEventListener('keydown', unlock);
     window.addEventListener('touchstart', unlock);
 
+    // При потере фокуса или скрытии вкладки звук останавливается (mute не
+    // меняется); вернулись — продолжаем, если звук не выключен кнопкой mute.
     document.addEventListener('visibilitychange', () => {
-        if (document.hidden) {
-            if (audioCtx && audioCtx.state === 'running') {
-                audioCtx.suspend();
-            }
-        } else {
-            if (audioCtx && audioCtx.state === 'suspended') {
-                audioCtx.resume();
-            }
-        }
+        if (document.hidden) pauseAudio();
+        else resumeAudio();
     });
+    window.addEventListener('blur', pauseAudio);
+    window.addEventListener('focus', resumeAudio);
+}
+
+// Пауза/продолжение звука при потере фокуса (mute не меняется).
+function pauseAudio() {
+    if (audioCtx && audioCtx.state === 'running') {
+        audioCtx.suspend();
+    }
+}
+
+function resumeAudio() {
+    if (!isMuted && audioCtx && audioCtx.state === 'suspended') {
+        audioCtx.resume();
+    }
 }
 
 export function toggleMute() {

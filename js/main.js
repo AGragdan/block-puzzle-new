@@ -17,10 +17,10 @@ import {
     isGrayWaveActive,
     blockDie
 } from './effects.js';
-import { initUI, drawUI, uiLayer, showGameOver, hideGameOver, isGameOverVisible, isPrizeIntroVisible, showPrizeIntro } from './ui.js';
+import { initUI, drawUI, uiLayer, showGameOver, hideGameOver, isGameOverVisible, isPrizeIntroVisible, showPrizeIntro, isSuperPrizeVisible, isRecordVisible, isNoMovesPopupVisible } from './ui.js';
 import { resetScoreShow } from './score_show.js';
 import { getCurrentTheme } from './theme.js';
-import { initYSDK, gameReady, showRewardAd, showInterstitial } from './ysdk.js';
+import { initPlatform, gameReady, gameplayStart, gameplayStop, showRewardAd, showInterstitial } from './platform.js';
 import { initScene, checkIntroComplete } from './intro.js';
 
 // --- Блокировка альбомной ориентации ---
@@ -42,6 +42,10 @@ function checkOrientation() {
 checkOrientation();
 window.addEventListener('resize', checkOrientation);
 window.addEventListener('orientationchange', checkOrientation);
+
+// Долгое нажатие по полю не должно открывать контекстное меню (выделение
+// текста уже отключено в CSS).
+document.addEventListener('contextmenu', (e) => e.preventDefault());
 
 async function loadFont() {
     const FONTS = [
@@ -68,7 +72,7 @@ async function loadFont() {
 async function start() {
     await loadFont();
     initSound();
-    await initYSDK();
+    await initPlatform();
 
     await initRender();
     loadBestScore();
@@ -99,6 +103,7 @@ async function start() {
             drawQueue();
             drawUI();
             checkStuck();
+            gameplayStart();
         });
     };
 
@@ -127,6 +132,7 @@ async function start() {
                 drawBoard();
                 drawQueue();
                 drawUI();
+                gameplayStart();
             },
             () => {
                 console.log('Не удалось показать рекламу');
@@ -137,7 +143,9 @@ async function start() {
     initUI(onRestart, onRescue);
     drawUI();
 
+    // Сообщаем платформе, что игра загружена и игрок может играть.
     gameReady();
+    gameplayStart();
 
     const checkStuck = () => {
         // Пока открыт попап входа в приз или идёт призовая игра — поле живёт по
@@ -165,6 +173,7 @@ async function start() {
         }
 
         if (isGameOver(queue)) {
+            gameplayStop();
             playGameOver();
             startGrayWave();
             setTimeout(() => {
@@ -178,6 +187,20 @@ async function start() {
     // Призовая игра: после выхода в обычный режим поле переоцениваем заново
     // (game over / автоподстановка молотка), поэтому передаём checkStuck.
     initPrizeMode({ onFieldSettled: checkStuck });
+
+    // Потеря фокуса/скрытие вкладки — геймплей на паузе (звук глушится в
+    // sound.js). При возврате продолжаем, если не открыт какой-либо попап.
+    const gameplayBlockedByPopup = () => isGameOverVisible() || isPrizeIntroVisible()
+        || isSuperPrizeVisible() || isRecordVisible() || isNoMovesPopupVisible();
+
+    document.addEventListener('visibilitychange', () => {
+        if (document.hidden) gameplayStop();
+        else if (!gameplayBlockedByPopup()) gameplayStart();
+    });
+    window.addEventListener('blur', gameplayStop);
+    window.addEventListener('focus', () => {
+        if (!gameplayBlockedByPopup()) gameplayStart();
+    });
 
     // Быстрый просмотр призовой игры без долгого комбо: index.html?prize=1
     const prizeParam = new URLSearchParams(window.location.search).get('prize');

@@ -15,6 +15,7 @@ import {
     getScoreGainFrame,
 } from './score_gain.js';
 import { animNow, isAnimPaused, pauseAnimations, resumeAnimations } from './anim_clock.js';
+import { gameplayStart, gameplayStop } from './platform.js';
 import { isPrizeVisualActive } from './prize_visual.js';
 
 export const uiLayer = new Container();
@@ -1102,6 +1103,7 @@ const PRIZE_INTRO_TEXT = 'Удали все блоки и получи СУПЕ�
 
 export function showPrizeIntro(onOk) {
     prizeIntroState = { onOk: onOk || null, visible: true };
+    gameplayStop();                       // попап — геймплей на паузе
     if (!prizeIntroLayer) return;
 
     if (prizeIntroLayer._text) prizeIntroLayer._text.text = PRIZE_INTRO_TEXT;
@@ -1119,6 +1121,7 @@ export function hidePrizeIntro() {
     prizeIntroLayer.alpha = 1;
     if (prizeIntroLayer._box) prizeIntroLayer._box.scale.set(1);
     prizeIntroStart = 0;
+    gameplayStart();                      // призовая игра пошла — играем
 }
 
 export function isPrizeIntroVisible() {
@@ -1263,6 +1266,7 @@ function buildSuperPrizePopup() {
 export function showSuperPrize(amount, onOk) {
     const value = Math.max(0, Math.floor(amount) || 0);
     superPrizeState = { amount: value, onOk: onOk || null, visible: true };
+    gameplayStop();
 
     if (!superPrizeLayer) return;
 
@@ -1290,6 +1294,7 @@ function confirmSuperPrize() {
     const cb = superPrizeState ? superPrizeState.onOk : null;
     hideSuperPrize();
     if (cb) cb();
+    gameplayStart();
 }
 
 // Попап «ХОДОВ БОЛЬШЕ НЕТ» — в призовой игре фигуры закончились (или ни одна
@@ -1374,6 +1379,7 @@ function buildNoMovesPopup() {
 
 export function showNoMovesPopup(onNext) {
     noMovesState = { onNext: onNext || null, visible: true };
+    gameplayStop();
     if (!noMovesLayer) return;
 
     noMovesLayer.visible = true;
@@ -1399,6 +1405,7 @@ function confirmNoMoves() {
     const cb = noMovesState ? noMovesState.onNext : null;
     hideNoMovesPopup();
     if (cb) cb();
+    gameplayStart();
 }
 
 // Пересборка HUD и попапов: палитра панели зависит от темы и режима
@@ -1421,10 +1428,12 @@ export function showGameOver(score, canRescue) {
     }
 
     gameOverLayer.visible = true;
+    gameplayStop();                       // game over — геймплей остановлен
 }
 
 export function hideGameOver() {
     if (gameOverLayer) gameOverLayer.visible = false;
+    gameplayStart();
 }
 
 export function isGameOverVisible() {
@@ -1441,6 +1450,7 @@ export function hideRecordPopup() {
     // Попап закрыт (ОК / game over / рестарт) — анимации хода продолжаются
     // с того места, где остановились, и проигрываются полностью.
     resumeAnimations();
+    gameplayStart();
 }
 
 export function isRecordVisible() {
@@ -1573,6 +1583,7 @@ function animateScoreGainLabels(now) {
 
 export function showNewRecord() {
     if (!bestText) return;
+    gameplayStop();                       // попап рекорда — геймплей на паузе
     const l = getLayout();
 
     // 1. Звезда + подсветка рекорда на 3 секунды.
