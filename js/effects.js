@@ -458,6 +458,18 @@ export function makeIconSprite(char, size, color) {
     return sprite;
 }
 
+// Сплошной спрайт глифа NotoEmoji БЕЗ зеркалирования (для руки-указателя в
+// обучающей подсказке: важно, чтобы палец смотрел в нужную сторону).
+// Текстура в кеше — при удалении спрайта её не трогаем (__solidIcon).
+export function makeGlyphSprite(char, size, color) {
+    const item = getSolidIcon(char, size, color);
+    const sprite = new Sprite(item.texture);
+    sprite.anchor.set(0.5);
+    sprite.scale.set(item.scale);
+    sprite.__solidIcon = true;
+    return sprite;
+}
+
 // Освобождение надписи: у контейнера уничтожаем детей, но не общие текстуры значков
 function disposeFloater(node) {
     if (!node.children) {

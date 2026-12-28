@@ -22,6 +22,7 @@ import { resetScoreShow } from './score_show.js';
 import { getCurrentTheme } from './theme.js';
 import { initPlatform, gameReady, gameplayStart, gameplayStop, showRewardAd, showInterstitial } from './platform.js';
 import { initScene, checkIntroComplete } from './intro.js';
+import { initTutorial, startTutorial, stopTutorial, markTutorialDone } from './tutorial.js';
 
 // --- Блокировка альбомной ориентации ---
 const orientationBlocker = document.getElementById('orientation-blocker');
@@ -104,6 +105,7 @@ async function start() {
             drawUI();
             checkStuck();
             gameplayStart();
+            startTutorial();        // если первый ход так и не сделан — подсказка снова
         });
     };
 
@@ -188,6 +190,11 @@ async function start() {
     // (game over / автоподстановка молотка), поэтому передаём checkStuck.
     initPrizeMode({ onFieldSettled: checkStuck });
 
+    // Обучающая подсказка первого хода (рука с пальцем тянет первую фигуру
+    // на поле): показывается, пока игрок не поставит свою первую фигуру.
+    initTutorial();
+    startTutorial();
+
     // Потеря фокуса/скрытие вкладки — геймплей на паузе (звук глушится в
     // sound.js). При возврате продолжаем, если не открыт какой-либо попап.
     const gameplayBlockedByPopup = () => isGameOverVisible() || isPrizeIntroVisible()
@@ -216,6 +223,7 @@ async function start() {
     }
 
     initDrag((result) => {
+        markTutorialDone();     // первая установленная фигура — подсказка больше не нужна
         drawBoard();
         drawQueue();
         drawUI();
@@ -252,6 +260,10 @@ async function start() {
         uiLayer.removeChildren();
         initUI(onRestart, onRescue);
         drawUI();
+
+        // Раскладка изменилась — подсказка пересоздаётся под новые координаты.
+        stopTutorial();
+        startTutorial();
     });
 }
 

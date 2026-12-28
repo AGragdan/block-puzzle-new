@@ -23,6 +23,13 @@ let dragIndex = -1;
 let dragShape = null;
 let dragGen = 0;   // «поколение» перетаскивания — защита отложенного abort от нового драга
 
+// Идёт ли перетаскивание фигуры (или её возврат в слот). Нужно обучающей
+// подсказке (js/tutorial.js): пока игрок сам взаимодействует с фигурой, она
+// прячется, чтобы не мешать.
+export function isDraggingPiece() {
+    return dragging || returning;
+}
+
 let ghostScale = 1;
 let ghostTargetScale = 1;
 
