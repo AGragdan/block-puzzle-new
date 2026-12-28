@@ -458,11 +458,103 @@ export function makeIconSprite(char, size, color) {
     return sprite;
 }
 
+// ---------- ГЛАДКИЙ ГЛИФ ДЛЯ КРУПНЫХ ЗНАЧКОВ (рука-указатель подсказки) ----------
+// В отличие от getSolidIcon растеризуем с суперсэмплингом ×3 сверх размера
+// показа и аккуратнее заливаем замкнутые пустоты: при уменьшении текстуры до
+// размера показа края остаются гладкими, без пиксельных ступенек.
+const smoothGlyphCache = new Map();
+
+function getSmoothGlyph(char, size, color) {
+    const SS = 3;                                   // суперсэмплинг
+    const res = Math.min(2, window.devicePixelRatio || 1);
+    const key = `${char}|${Math.round(size)}|${color}|${res}`;
+    const cached = smoothGlyphCache.get(key);
+    if (cached) return cached;
+
+    const raster = Math.max(size, 64);
+    const probe = document.createElement('canvas').getContext('2d');
+    probe.font = `${raster}px NotoEmoji`;
+    const m = probe.measureText(char);
+    const left = m.actualBoundingBoxLeft || 0;
+    const gw = (left + (m.actualBoundingBoxRight || 0)) || raster;
+    const gh = ((m.actualBoundingBoxAscent || 0) + (m.actualBoundingBoxDescent || 0)) || raster;
+    const ascent = m.actualBoundingBoxAscent || raster * 0.85;
+
+    const k = SS * res;                             // пикселей канвы на единицу размера
+    const w = Math.max(1, Math.ceil(gw * k));
+    const h = Math.max(1, Math.ceil(gh * k));
+
+    const canvas = document.createElement('canvas');
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext('2d');
+    ctx.scale(k, k);
+    ctx.font = `${raster}px NotoEmoji`;
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'alphabetic';
+    ctx.fillStyle = '#ffffff';
+    ctx.fillText(char, left, ascent);
+
+    const img = ctx.getImageData(0, 0, w, h);
+    const data = img.data;
+    const total = w * h;
+
+    // 1. Заливка снаружи: проходим от рамки по пикселям со слабой альфой
+    const outside = new Uint8Array(total);
+    const stack = [];
+    const push = (idx) => {
+        if (data[idx * 4 + 3] <= 128 && !outside[idx]) {
+            outside[idx] = 1;
+            stack.push(idx);
+        }
+    };
+    for (let x = 0; x < w; x++) { push(x); push((h - 1) * w + x); }
+    for (let y = 0; y < h; y++) { push(y * w); push(y * w + w - 1); }
+    while (stack.length) {
+        const idx = stack.pop();
+        const x = idx % w;
+        const y = (idx - x) / w;
+        if (x > 0) push(idx - 1);
+        if (x < w - 1) push(idx + 1);
+        if (y > 0) push(idx - w);
+        if (y < h - 1) push(idx + w);
+    }
+
+    // 2. Красим: штрихи и замкнутые пустоты — в цвет; внешний сглаженный край
+    //    сохраняет свою альфу, поэтому контур остаётся мягким.
+    const r = (color >> 16) & 0xff;
+    const g = (color >> 8) & 0xff;
+    const b = color & 0xff;
+    for (let i = 0; i < total; i++) {
+        const p = i * 4;
+        const a = data[p + 3];
+        if (outside[i]) {
+            if (a > 0) { data[p] = r; data[p + 1] = g; data[p + 2] = b; }
+            continue;
+        }
+        data[p] = r;
+        data[p + 1] = g;
+        data[p + 2] = b;
+        if (a <= 128) data[p + 3] = 255;           // замкнутую пустоту заливаем сплошь
+    }
+    ctx.putImageData(img, 0, 0);
+
+    const item = {
+        // В Pixi v8 Texture.from(canvas) уходит в Assets, поэтому строим явно
+        texture: new Texture({ source: new CanvasSource({ resource: canvas }) }),
+        // размер канвы в пикселях → приводим к запрошенному размеру показа
+        scale: size / gw / k,
+    };
+
+    smoothGlyphCache.set(key, item);
+    return item;
+}
+
 // Сплошной спрайт глифа NotoEmoji БЕЗ зеркалирования (для руки-указателя в
 // обучающей подсказке: важно, чтобы палец смотрел в нужную сторону).
 // Текстура в кеше — при удалении спрайта её не трогаем (__solidIcon).
 export function makeGlyphSprite(char, size, color) {
-    const item = getSolidIcon(char, size, color);
+    const item = getSmoothGlyph(char, size, color);
     const sprite = new Sprite(item.texture);
     sprite.anchor.set(0.5);
     sprite.scale.set(item.scale);
