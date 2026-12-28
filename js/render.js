@@ -111,9 +111,9 @@ export function drawBackground() {
 // gradientColors — { top, bottom } текущего фона: на светлой теме (paper) белое
 // на почти белом почти не видно, поэтому там альфа выше и добавляется тонкий
 // контур в тон поля (theme.boardBg), чтобы фигуры читались.
-// Перспектива: каждая фигура рисуется в локальных координатах и ставится со
-// своим масштабом (scaleX, scaleY) — к горизонту меньше и сильнее сжата по Y,
-// как будто фигуры лежат на наклонной плоскости, уходящей вдаль.
+// Перспектива: js/background_ornament.js уже отдаёт готовые экранные контуры
+// (блоки — трапеции со скруглёнными углами, сходящиеся к точке схода над
+// экраном) — здесь только рисуем полигоны белым с прозрачностью.
 function drawBackgroundOrnament(gradientColors) {
     const l = getLayout();
     const theme = getCurrentTheme();
@@ -132,26 +132,15 @@ function drawBackgroundOrnament(gradientColors) {
 
     for (const item of items) {
         const g = new Graphics();
-        const cw = item.cell;
-        const radius = cw * 0.16;
-        const inset = cw * 0.03;
-        for (const [c, r] of item.cells) {
-            g.roundRect(
-                c * cw + inset,
-                r * cw + inset,
-                cw - inset * 2,
-                cw - inset * 2,
-                radius
-            );
+        for (const cell of item.cells) {
+            g.poly(cell.pts.flat());
             g.fill({ color: 0xffffff, alpha: item.alpha });
             if (light) {
                 // Тонкий контур в тон поля: белое на светлом фоне без него
                 // сливается (особенно у светлого верха градиента).
-                g.stroke({ color: theme.boardBg, alpha: 0.55, width: Math.max(1, cw * 0.03) });
+                g.stroke({ color: theme.boardBg, alpha: 0.55, width: item.strokeWidth });
             }
         }
-        g.scale.set(item.scaleX, item.scaleY);
-        g.position.set(item.x, item.y);
         bgLayer.addChild(g);
     }
 }
