@@ -6,8 +6,13 @@
 // Раскладка детерминированная (сид от размера экрана): при перерисовке фона
 // (вспышки, повторный drawBackground) узор остаётся тем же.
 
-export const ORNAMENT_ALPHA_MIN = 0.1;    // полупрозрачный белый (лёгкий разброс яркости)
-export const ORNAMENT_ALPHA_MAX = 0.16;
+// Прозрачность белого орнамента зависит от темы: на тёмной (neon) белое и так
+// заметно — альфа маленькая; на светлой (paper) белое на почти белом почти не
+// видно, поэтому там альфа заметно выше (плюс тонкий контур в drawBackgroundOrnament).
+export const ORNAMENT_ALPHA_DARK_MIN = 0.08;
+export const ORNAMENT_ALPHA_DARK_MAX = 0.14;
+export const ORNAMENT_ALPHA_LIGHT_MIN = 0.55;
+export const ORNAMENT_ALPHA_LIGHT_MAX = 0.8;
 export const ORNAMENT_SHAPE_H = 1 / 4.5;  // базовая высота фигуры ≈ H/4.5
 export const ORNAMENT_H_MIN = 0.9;        // разброс высоты 0.9–1.05 от базы →
 export const ORNAMENT_H_MAX = 1.05;       //   по высоте экрана помещается ≤ 5 фигур
@@ -17,6 +22,20 @@ const PANEL_MARGIN_CELLS = 0.4;           // как panelMargin в js/ui.js (HUD
 const MIN_SHAPE_H = 3;                    // в орнамент идут только крупные фигуры:
 const MAX_SHAPE_H = 4;                    //   высота 3–4 клетки
 const MIN_ZONE_SCREENS = 0.12;            // боковая зона уже ~12% высоты — не рисуем
+
+// Яркость цвета 0..1 (по восприятию).
+function colorLuma(color) {
+    const r = (color >> 16) & 0xff;
+    const g = (color >> 8) & 0xff;
+    const b = color & 0xff;
+    return (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255;
+}
+
+// Светлый ли фон темы (по цветам фонового градиента: top/bottom из
+// theme.backgroundGradient). На светлом фоне белому орнаменту нужна альфа выше.
+export function isLightBackground(top, bottom) {
+    return (colorLuma(top) + colorLuma(bottom)) / 2 > 0.5;
+}
 
 // Детерминированный ГПСЧ (mulberry32) — одинаковый узор при одном размере экрана.
 function makeRandom(seed) {
@@ -58,8 +77,9 @@ function rectsOverlap(a, b, margin) {
 // cell — размер клетки фигуры в пикселях, x/y — левый верхний угол фигуры,
 // w/h — габарит фигуры в пикселях, alpha — прозрачность белого.
 // width/height — размер экрана; cellSize/boardX/boardPixelSize — из js/layout.js;
-// shapes — набор фигур (js/pieces.js getShapes()).
-export function buildOrnament({ width, height, cellSize, boardX, boardPixelSize, shapes }) {
+// shapes — набор фигур (js/pieces.js getShapes()); light — светлая ли тема
+// (isLightBackground): от этого зависит прозрачность белого орнамента.
+export function buildOrnament({ width, height, cellSize, boardX, boardPixelSize, shapes, light = false }) {
     const W = width;
     const H = height;
     if (!W || !H || !cellSize) return [];
@@ -113,7 +133,9 @@ export function buildOrnament({ width, height, cellSize, boardX, boardPixelSize,
             if (placed.some((p) => rectsOverlap(p, rect, cw * 0.5))) continue;
             placed.push(rect);
 
-            const alpha = ORNAMENT_ALPHA_MIN + rand() * (ORNAMENT_ALPHA_MAX - ORNAMENT_ALPHA_MIN);
+            const aMin = light ? ORNAMENT_ALPHA_LIGHT_MIN : ORNAMENT_ALPHA_DARK_MIN;
+            const aMax = light ? ORNAMENT_ALPHA_LIGHT_MAX : ORNAMENT_ALPHA_DARK_MAX;
+            const alpha = aMin + rand() * (aMax - aMin);
             out.push({ cells, cell: cw, x, y, w, h, alpha });
         }
     }

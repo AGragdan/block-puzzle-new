@@ -2,7 +2,7 @@ import { Application, Graphics, Container, Text, FillGradient } from '../libs/pi
 import { BOARD_SIZE, QUEUE_COLS, getLayout, cellToPixel, getQueueSlotCenter, getQueueSlotCount } from './layout.js';
 import { getGrid, getHasHammer, isShapeLocked } from './core.js';
 import { getQueue, getShapes, PRICE_TAG_MAX } from './pieces.js';
-import { buildOrnament } from './background_ornament.js';
+import { buildOrnament, isLightBackground } from './background_ornament.js';
 import { getCurrentTheme } from './theme.js';
 import {
     isPrizeVisualActive, getPrizeCellColor, getStarTint, drawGemBlock, drawStarBlock,
@@ -99,7 +99,7 @@ export function drawBackground() {
 
     // По бокам от колонки игры — фоновый орнамент из фигур набора (на широком
     // экране; в призовой игре он не нужен — там своя праздничная палитра).
-    if (!isPrizeVisualActive()) drawBackgroundOrnament();
+    if (!isPrizeVisualActive()) drawBackgroundOrnament(gradientColors);
 }
 
 // Фоновый орнамент: крупные полупрозрачные белые фигуры из нашего набора
@@ -108,8 +108,14 @@ export function drawBackground() {
 // что на телефоне, где места по бокам нет, орнамент не рисуется; а по высоте
 // экрана помещается не больше ~5 фигур. Узор детерминирован по размеру экрана,
 // поэтому не «прыгает» при перерисовке фона.
-function drawBackgroundOrnament() {
+// gradientColors — { top, bottom } текущего фона: на светлой теме (paper) белое
+// на почти белом почти не видно, поэтому там альфа выше и добавляется тонкий
+// контур в тон поля (theme.boardBg), чтобы фигуры читались.
+function drawBackgroundOrnament(gradientColors) {
     const l = getLayout();
+    const theme = getCurrentTheme();
+    const light = !!gradientColors && isLightBackground(gradientColors.top, gradientColors.bottom);
+
     const items = buildOrnament({
         width: app.screen.width,
         height: app.screen.height,
@@ -117,6 +123,7 @@ function drawBackgroundOrnament() {
         boardX: l.boardX,
         boardPixelSize: l.boardPixelSize,
         shapes: getShapes(),
+        light,
     });
     if (!items.length) return;
 
@@ -134,6 +141,11 @@ function drawBackgroundOrnament() {
                 radius
             );
             g.fill({ color: 0xffffff, alpha: item.alpha });
+            if (light) {
+                // Тонкий контур в тон поля: белое на светлом фоне без него
+                // сливается (особенно у светлого верха градиента).
+                g.stroke({ color: theme.boardBg, alpha: 0.55, width: Math.max(1, cw * 0.03) });
+            }
         }
     }
     bgLayer.addChild(g);
